@@ -95,11 +95,14 @@ namespace GameFrame.Runtime
 
         public void SetAssetReference(DefaultAssetReference defaultAssetReference)
         {
-            this.defaultAssetReference = defaultAssetReference;
-            if (isNew)
+            if (!isNew)
             {
-                DefaultAssetReferenceContainer.Bind(Obj, defaultAssetReference);
+                // 缓存实例仍持有首次加载的引用，释放本次取用时的临时引用。
+                defaultAssetReference.Dispose();
+                return;
             }
+            this.defaultAssetReference = defaultAssetReference;
+            DefaultAssetReferenceContainer.Bind(Obj, defaultAssetReference);
         }
 
         /// <summary>
