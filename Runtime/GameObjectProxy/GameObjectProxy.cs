@@ -64,10 +64,6 @@ namespace GameFrame.Runtime
 
 
         private UnityGameObjectItem unityGameObjectItem;
-        private object boundPoolKey;
-        private object pendingRequest;
-        private string pendingAsset;
-        private GameObjectPoolBase pendingModel;
 
         public virtual void Initialize(object initData = null)
         {
@@ -81,7 +77,6 @@ namespace GameFrame.Runtime
         public void BindFromPrefab(GameObject prefab, Transform parent = null)
         {
             Assert.AreNotEqual(GameObjectState.Destroy, State, $"GameObjectProxy({this}) already destroyed");
-            DiscardBinding(pendingRequest);
             if (CheckIdenticalBindingSource(prefab, parent))
                 return;
 
@@ -98,104 +93,43 @@ namespace GameFrame.Runtime
             BindFromPrefab(prefab, transform.parent);
         }
 
-        public UniTask<bool> BindFromAssetAsync(string asset, Transform parent = null, CancellationToken cancelToken = default)
-            => LoadBindingAsync(asset, parent, cancelToken, null);
-
-        /// <summary>为同一批次准备模型，保持当前显示，直到调用 CommitBinding。</summary>
-        public UniTask<bool> BindFromAssetAsync(string asset, object bindingRequest)
-            => LoadBindingAsync(asset, null, default, bindingRequest ?? throw new ArgumentNullException(nameof(bindingRequest)));
-
-        private async UniTask<bool> LoadBindingAsync(string asset, Transform parent, CancellationToken cancelToken, object request)
+        public async UniTask<bool> BindFromAssetAsync(string asset, Transform parent = null, CancellationToken cancelToken = default)
         {
             Assert.AreNotEqual(GameObjectState.Destroy, State, $"GameObjectProxy({this}) already destroyed");
-            DiscardBinding(pendingRequest);
-            if (request == null && CheckIdenticalBindingSource(asset, parent))
+            if (CheckIdenticalBindingSource(asset, parent))
                 return true;
 
-            int version = ++Versions;
-            if (request == null)
-            {
-                BindingSource = asset;
-                State = GameObjectState.Loading;
-            }
-            else
-            {
-                BindingSource = boundPoolKey;
-                State = BindingTarget ? GameObjectState.Loaded : GameObjectState.Unload;
-                pendingRequest = request;
-                pendingAsset = asset;
-                if (BindingTarget && Equals(boundPoolKey, asset)) return true;
-            }
+            Versions++;
+            BindingSource = asset;
 
-            GameObjectPoolBase model = null;
+            var prevVersion = Versions;
+
+            State = GameObjectState.Loading;
+
+            GameObjectPoolBase go = null;
             try
             {
-                var pool = GameObjectPool.Instance;
-                var loadParent = request == null ? transform : GameObjectPool.ObjectCacheArea.transform;
-                model = await pool.GetAsync(asset, loadParent, cancelToken);
+                go = await GameObjectPool.Instance.GetAsync(asset, transform, cancelToken);
             }
             catch (Exception e)
             {
-                if (e is not OperationCanceledException) Debug.LogException(e);
-            }
-
-            if (version != Versions || model == null || cancelToken.IsCancellationRequested)
-            {
-                if (model != null) GameObjectPool.Instance.Release(asset, model);
-                if (version == Versions)
-                {
-                    pendingRequest = null;
-                    pendingAsset = null;
-                    BindingSource = boundPoolKey;
-                    State = BindingTarget ? GameObjectState.Loaded : GameObjectState.Unload;
-                }
+                if (go != null) GameObjectPool.Instance.Release(asset, go);
+                if (e is not OperationCanceledException)
+                    Debug.LogException(e);
                 return false;
             }
 
-            if (request != null)
+            if (prevVersion != Versions)
             {
-                pendingModel = model;
-                model.Obj.SetActive(false);
-                return version == Versions;
+                // operation is obsolete
+                if (go != null)
+                    GameObjectPool.Instance.Release(asset, go);
+                return false;
             }
 
-            BindInternal(model, parent);
+            BindInternal(go, parent);
+
             return true;
-        }
-
-        public bool IsBindingReady(object request) =>
-            request != null && ReferenceEquals(request, pendingRequest) &&
-            (pendingModel != null || BindingTarget && Equals(boundPoolKey, pendingAsset));
-
-        public void CommitBinding(object request, Transform parent)
-        {
-            if (!IsBindingReady(request)) throw new InvalidOperationException("The requested binding is not ready.");
-            var model = pendingModel;
-            var asset = pendingAsset;
-            pendingRequest = null;
-            pendingAsset = null;
-            pendingModel = null;
-            if (model == null)
-            {
-                CheckIdenticalBindingSource(asset, parent);
-                return;
-            }
-
-            model.SetParent(transform);
-            BindingSource = asset;
-            BindInternal(model, parent, true);
-        }
-
-        public void DiscardBinding(object request)
-        {
-            if (request == null || !ReferenceEquals(request, pendingRequest)) return;
-            Versions++;
-            var model = pendingModel;
-            var asset = pendingAsset;
-            pendingRequest = null;
-            pendingAsset = null;
-            pendingModel = null;
-            if (model != null) GameObjectPool.Instance.Release(asset, model);
         }
 
         public async UniTask<bool> BindFromAssetAsync(string asset, CancellationToken cancelToken = default)
@@ -237,9 +171,7 @@ namespace GameFrame.Runtime
             return false;
         }
 
-        private void BindInternal(GameObjectPoolBase go, Transform parent) => BindInternal(go, parent, false);
-
-        private void BindInternal(GameObjectPoolBase go, Transform parent, bool restorePrefab)
+        private void BindInternal(GameObjectPoolBase go, Transform parent)
         {
             var source = BindingSource;
 
@@ -248,7 +180,6 @@ namespace GameFrame.Runtime
             Assert.AreNotEqual(null, go, $"Bind invalid GameObject from source: {source}");
 
             bindedGameObject = go;
-            boundPoolKey = source;
             BindingSource = source;
 
             BindingTarget.hideFlags = HideFlags.None;
@@ -257,8 +188,7 @@ namespace GameFrame.Runtime
 
             var trans = BindingTarget.transform;
             trans.SetLocalPositionAndRotation(Vector3.zero, Quaternion.identity);
-            trans.localScale = restorePrefab ? go.Prefab.transform.localScale : Vector3.one;
-            if (restorePrefab) go.Obj.SetActive(go.Prefab.activeSelf);
+            trans.localScale = Vector3.one;
 
             State = GameObjectState.Loaded;
             OnAfterBind(BindingTarget);
@@ -296,19 +226,17 @@ namespace GameFrame.Runtime
         public bool Unbind()
         {
             Assert.AreNotEqual(GameObjectState.Destroy, State, $"GameObjectProxy({this}) already destroyed");
-            if (State == GameObjectState.Unload && pendingRequest == null) return false;
+            if (State == GameObjectState.Unload) return false;
             Versions++;
-            DiscardBinding(pendingRequest);
-            if (boundPoolKey != null && BindingTarget)
+            if (BindingSource != null && BindingTarget)
             {
                 onBeforeUnbind?.Invoke();
                 OnBeforeUnbind();
 
-                GameObjectPool.Instance.Release(boundPoolKey, bindedGameObject);
+                GameObjectPool.Instance.Release(BindingSource, bindedGameObject);
             }
 
             bindedGameObject = null;
-            boundPoolKey = null;
             BindingSource = null;
             State = GameObjectState.Unload;
             return true;
@@ -330,7 +258,6 @@ namespace GameFrame.Runtime
 
         public virtual void OnBeforeRecycle()
         {
-            DiscardBinding(pendingRequest);
             Versions++;
         }
 
