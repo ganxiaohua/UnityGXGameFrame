@@ -80,8 +80,10 @@ namespace GameFrame.Editor
                 {
                     if (!IsEventInterface(eventType)) continue;
                     SendEventHas.Add(eventType);
-                    if (!tp.IsClass) continue;
+                    if (!tp.IsClass || tp.IsAbstract) continue;
                     var binding = string.Format(AddText, tp.FullName, eventType.FullName);
+                    if (tp.IsDefined(typeof(EditorOnlyEventReceiverAttribute), false))
+                        binding = $"#if UNITY_EDITOR{Environment.NewLine}{binding}#endif{Environment.NewLine}";
                     (IsUIPanel(tp) ? UIAddText : AllAddText).Add(binding);
                 }
             }
