@@ -1,62 +1,41 @@
 ﻿#if UNITY_EDITOR
-using System.Collections.Generic;
-
 namespace GameFrame.Runtime
 {
     public partial struct CapabilityComponent
     {
         private int dicIndex;
 
-        public void InitDebug()
+        private bool CanBlock(int index, CapabilitySystem instigator)
         {
-            dicIndex = DicDatas<CapabilityBase, List<int>>.Instance.AddArrayDatas();
+            if (instigator == null)
+                return true;
+            if (dicIndex == 0)
+                dicIndex = DicDatas<(CapabilitySystem, int), byte>.Instance.AddArrayDatas(0) + 1;
+            var sources = DicDatas<(CapabilitySystem, int), byte>.Instance.GetArrayDatas(dicIndex - 1);
+            if (sources.TryAdd((instigator, index), 0))
+                return true;
+
+            Debugger.LogError($"{instigator.GetType().Name} already blocked tag {index}");
+            return false;
         }
 
-        private bool CanBlock(int index, CapabilityBase instigators)
+        private bool CanUnBlock(int index, CapabilitySystem instigator)
         {
-            if (instigators == null)
+            if (instigator == null)
                 return true;
-            var instigatorsDic = DicDatas<CapabilityBase, List<int>>.Instance.GetArrayDatas(dicIndex);
-            if (!instigatorsDic.TryGetValue(instigators, out var list))
-            {
-                list = ListPool<int>.Get();
-                instigatorsDic.Add(instigators, list);
-            }
-
-            if (list.Contains(index))
-            {
-                Debugger.LogError($"{instigators.GetType().Name} already block {index}");
-                return false;
-            }
-
-            list.Add(index);
-            return true;
-        }
-
-        private bool CanUnBlock(int index, CapabilityBase instigators)
-        {
-            if (instigators == null)
+            if (dicIndex != 0 && DicDatas<(CapabilitySystem, int), byte>.Instance
+                .GetArrayDatas(dicIndex - 1).Remove((instigator, index)))
                 return true;
-            var instigatorsDic = DicDatas<CapabilityBase, List<int>>.Instance.GetArrayDatas(dicIndex);
-            if (!instigatorsDic.TryGetValue(instigators, out var list))
-            {
-                // Debugger.LogError($"{Instigators.GetType().Name}  not block {index}");
-                return false;
-            }
 
-            if (!list.Contains(index))
-            {
-                // Debugger.LogError($"{Instigators.GetType().Name} not Block {index}");
-                return false;
-            }
-
-            list.Remove(index);
-            return true;
+            Debugger.LogError($"{instigator.GetType().Name} did not block tag {index}");
+            return false;
         }
 
         private void DisposeDebug()
         {
-            DicDatas<CapabilityBase, List<int>>.Instance.RemoveDatas(dicIndex);
+            if (dicIndex == 0) return;
+            DicDatas<(CapabilitySystem, int), byte>.Instance.RemoveDatas(dicIndex - 1);
+            dicIndex = 0;
         }
     }
 }

@@ -45,10 +45,11 @@ namespace GameFrame.Editor
             if (buildResult == null || buildResult.Errors.Count != 0 || buildResult.CompiledAssembly == null)
                 return;
             LoadText();
+            var order = ReadCapabilityOrder();
             OpFile.DeleteFilesInDirectory(EditorString.GetPath("CompOutPutPath"));
             FindAllECSCom(buildResult.CompiledAssembly);
             CreateComponents();
-            CreateCapabiltys();
+            CreateCapabiltys(order);
             // sViewBindDictionary.Clear();
             sTextDictionary.Clear();
             sTempStr.Clear();
@@ -106,7 +107,7 @@ namespace GameFrame.Editor
 
             foreach (var tp in types)
             {
-                if (typeof(EffComponent).IsAssignableFrom(tp))
+                if (tp.IsValueType && typeof(EffComponent).IsAssignableFrom(tp) && !typeof(ICapabilityState).IsAssignableFrom(tp))
                 {
                     CreateCompCshap(tp);
                 }

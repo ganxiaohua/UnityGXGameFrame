@@ -1,13 +1,13 @@
-﻿namespace GameFrame.Runtime.Components
+namespace GameFrame.Runtime.Components
 {
-    public class GOAPCapability : CapabilityBase
+    public class GOAPCapability : CapabilitySystem<GOAPCapabilityStateComp>
     {
-        public override bool ShouldActivate()
+        protected override bool ShouldActivate(EffEntity subject, ref GOAPCapabilityStateComp state)
         {
             return true;
         }
 
-        public override bool ShouldDeactivate()
+        protected override bool ShouldDeactivate(EffEntity subject, ref GOAPCapabilityStateComp state)
         {
             return true;
         }

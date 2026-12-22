@@ -20,20 +20,42 @@
 
 ### 1. 核心架构 (Core)
 
-#### 1.1 实体组件系统 
+#### 1.1 实体组件系统
 
-| 组件 | 说明 |
-|------|------|
-| `IEntity` / `Entity` | 实体基类，支持组件模式和子实体模式 |
-| `EffEntity` | 用于高性能场景，支持非托管组件 |
-| `World` |管理实体和组件的生命周期 |
-| `ComponentArray` | 组件数组，高效存储和访问组件数据 UnsafeUtility.Malloc的方式创建内存连续 |
+普通 `Entity` 支持子实体和组件嵌套，由 `EntityHouse` 管理更新。需要批量处理同类数据时，可以在 `World` 中创建 `EffEntity`，把非托管组件按列存放。
 
-**特性：**
-- 支持两种实体模式：普通 `Entity` 和 高性能 `EffEntity`
-- 组件可嵌套（Entity 可以包含其他 Entity 作为组件）
-- 支持实体版本控制（Versions），防止过期引用
-- 自动生命周期管理（通过 `ReferencePool`）
+| 类型 | 职责 |
+| --- | --- |
+| `World` | 管理实体的创建、销毁、组件访问和分组查询 |
+| `EffEntity` | 用 `Id + Generation` 标识实体，内部保存世界内的 `ChunkIndex` 和块内的 `RowIndex` |
+| `StorageLayout` | 声明预留的组件列以及遍历此布局的能力系统 |
+| `StorageChunk` | 按布局分配一块内存，同一组件的各行连续存放，每列用一个 64 位掩码记录启用情况 |
+
+以第 2.3 节的移动能力为例。下图只画出两列业务组件。`row 1` 的位置是 10，移动请求占有空间，当前处于停用状态。
+
+```text
+World
+  +-- Layout: Mover
+        +-- Chunk 0           row 0      row 1      row 2      ...
+        |     PositionComp    [X = 0]    [X = 10]   [X = 20]
+        |     MoveRequestComp [on]       [off]      [on]
+        +-- Chunk 1           ...
+```
+
+读取 `world.GetComp<PositionComp>(entity)` 时，先用 `ChunkIndex` 定位块并校验实体身份，再用组件类型 ID 找到列，检查 `RowIndex` 对应的启用位，最后返回这一行的 `ref`。普通数据列的地址是 **列首地址 + 行号 × 组件大小**。布局构建时就确定了列偏移，扩容只追加块，已有实体不搬行。
+
+| 想做什么 | 调用方式 |
+| --- | --- |
+| 判断布局是否预留了这个组件 | `SupportsComponent<T>(entity)` |
+| 判断当前行是否启用 | `HasComp<T>(entity)` |
+| 修改已启用组件 | `ref var data = ref world.GetComp<T>(entity)`。组件未启用时会抛出异常 |
+| 尝试读取一份副本 | `TryGetComp<T>(entity, out var data)` |
+| 启用已预留的普通组件 | `AddCompNoGet<T>(entity)`，或在 `unsafe` 中用返回指针的 `AddComp<T>(entity)`。重复添加会抛出异常 |
+| 停用普通组件 | `RemoveComp<T>(entity)` 关闭启用位，释放资源并清零。再次添加从零值开始 |
+
+`GetGroup(matcher)` 首次查询时先排除不可能匹配的布局，再用各块的就绪位和组件启用位计算 `All`、`Any`、`NoneOf`。相同条件复用缓存的 `Group`，实体就绪、增删组件和销毁时会更新 `EntitiesMap`。若上图三行都已就绪，按 `MoveRequestComp` 查询的结果只包含第 0、2 行。
+
+组件访问在主线程进行。移除组件、销毁实体或释放世界后，旧的 `ref` 和指针失效。行号可能复用，应通过 `world.IsAlive(entity)` 判断原实体是否仍然存活。
 
 #### 1.2 实体生命周期管理
 
@@ -52,19 +74,200 @@ EntityHouse (实体管理中心)
 
 ### 2. 能力系统 (Capability)
 
-高级行为系统：
+**Layout 决定哪些系统遍历实体，激活条件决定系统何时执行。** 每个 `ECCWorld` 为每种已注册的能力创建一个系统实例。同一系统可以处理多个布局，每个实体的跨帧数据保存在自己的伴生组件中。
 
-| 类 | 功能 |
-|----|------|
-| `CapabilityBase` | 能力基类，定义激活/停用逻辑 |
-| `CapabilityCollector` | 能力收集器，管理实体能力集合 |
-| `CapabilitySystem` | 能力系统，负责能力调度 |
-| `ECCWorld` | ECC (Entity-Capability-Component) 世界 |
+#### 2.1 注册系统与定义布局
 
-**特性：**
-- 能力支持优先级排序（TickGroupOrder）
-- 支持多种更新模式（Update / FixedUpdate）
-- 条件激活机制（ShouldActivate/ShouldDeactivate）
+1. 在世界的 `OnInitialize` 中初始化标签和实体容量，调用 `AllComponents.AddComponents(this)` 注册普通组件，再调用 `AllCapability.Register(this)` 注册系统及其伴生组件。
+2. 用 `DefineLayout<TLayout>(estimatedCount, chunkCapacity)` 声明布局。`estimatedCount` 是预估实体数，设为 0 表示按需分配。`chunkCapacity` 是每块的行数，范围为 1 到 64。例如 `(64, 32)` 会预分配两块，实体超过 64 个时还能扩容。
+3. 调用 `BuildLayouts()` 冻结布局，建立每个系统要遍历的布局列表。之后创建实体时选择布局，实体终身使用该布局。
+
+| 布局声明 | 注册内容 |
+| --- | --- |
+| `Include<T>()` | 为组件预留一列。每个 `ECCWorld` 布局都需要声明 `CapabilityComponent` |
+| `BindCapability<TSystem>()` | 指定遍历此布局的能力系统，同时预留对应的伴生组件列 |
+
+以战斗项目 `BattleBaseWorld.Entity.cs` 中的 `RegisterBattleLayouts()` 为例，局部函数 `Simulated` 声明所有模拟单位共用的组件和能力。`Player` 在它的基础上增加输入组件和操作能力。
+
+| 布局 | 复用的声明 | 专属能力或用途 |
+| --- | --- | --- |
+| `UnitAuto` | `Simulated` | `BehaviorTreeCapability` 驱动 AI |
+| `UnitOperate` | `Player` | `InputPlayerCapability` 采集本地输入，`PlayerCameraCapabiliy` 控制相机 |
+| `UnitRemoteOperate` | `Player` | 主机接收远端输入，与本地玩家共用 `AppOperateCapability` |
+
+客户端使用 `ReplicaAuto`、`ReplicaOperate` 和 `ReplicaRemoteOperate`，只有本地玩家副本运行 `ReplicaInputCapability`。角色类型在创建时确定。
+
+#### 2.2 创建与调度
+
+调用 `CreateEntity<TLayout>()` 分配一行。只有一个布局时可用 `CreateEntity()`。未声明布局时，框架会为已注册的普通组件预留默认布局，能力系统仍需在显式布局上绑定。
+
+- **普通业务组件**初始停用。工厂先用 `AddCompNoGet<T>()` 启用，再用 `GetComp<T>()` 写值，也可用生成的 `AddXXX(entity, value)` 一次完成。临时组件留到需要时添加。
+- **伴生组件**随实体创建自动启用，不能手动增删。系统仍需通过 `ShouldActivate` 判定才能激活。
+- **标签组件** `CapabilityComponent` 由 `ECCWorld` 在创建时自动添加并初始化。
+
+普通 `World` 在创建时就将实体加入匹配的分组。`ECCWorld` 需要在依赖数据就绪后调用一次 `FinishEntityCreation(entity)`，例如先准备好玩家槽位和初始武器。初始化完成后，实体才会进入分组、能力更新和延迟销毁流程。
+
+```text
+CreateEntity<TLayout>() -> Add 业务组件并赋值 -> FinishEntityCreation(entity)
+  -> 按布局声明顺序调用 OnInitialize -> 实体就绪
+
+每次调度，按实体判断
+  未激活且 ShouldActivate 为真   -> OnActivated -> TickActive
+  已激活且 ShouldDeactivate 为假 -> TickActive
+  已激活且 ShouldDeactivate 为真 -> OnDeactivated
+
+DestroyEntity(entity)
+  -> 按声明逆序逐个处理系统 -> 若已激活则 OnDeactivated -> OnDestroy
+  -> 逆序释放已启用的组件 -> 回收行
+```
+
+- `UpdateMode` 选择 `Update`、`FixedUpdate` 或 `LateUpdate`。`ECCWorldUnityEcs` 还支持 `FixedUpdateForEndEcs`。同阶段按 `TickGroupOrder` 从小到大执行，同值按注册顺序执行。
+- 在同一系统遍历期间新创建的实体等下次遍历，后续系统可以处理已就绪的新实体。
+- 如果有布局声明了 `DestroyComp`，`ECCWorld` 会在 `BuildLayouts()` 时缓存该组件的分组。给就绪实体添加 `DestroyComp` 即可请求延迟销毁，调用 `RemoveComp<DestroyComp>(entity)` 可在销毁前撤销请求。
+- 派生 World 通过调用 `DestroyPendingEntities()` 决定何时处理标记。`ECCWorld` 不会自动调用它。战斗项目在 `BattleBaseWorld.OnFixedUpdate()` 最后一行调用，当前固定步的能力和系统添加的标记会在本次处理。暂停固定步期间，请求会保留。
+- 每次调用对分组取一次快照，逐个销毁仍带标记的实体。空组直接跳过。销毁回调中新加入分组的实体留到下次调用，同批实体的销毁顺序不保证。需要立即销毁时直接调用 `DestroyEntity(entity)`。
+- `IsCapabilityActive<TSystem>(entity)` 查询激活状态。用 `ref` 取得 `CapabilityComponent`，成对调用 `Block` 和 `UnBlock` 屏蔽、恢复系统 `Tags` 中的标签。屏蔽期间跳过判定和执行，保留激活状态。
+- 异步操作开始前记录 `World.Versions`。`await` 返回后先核对世界版本和 `World.IsAlive(entity)`，再按业务需要检查能力是否仍然激活或请求是否已过期。重新获取组件，避免跨 `await` 持有引用。
+
+#### 2.3 从零实现一个移动能力
+
+收到移动请求时沿 X 轴移动，撤销请求后停下。位置属于普通组件，累计移动时间保存在伴生组件中。本例使用战斗项目的 `GamePlay.Runtime` 程序集和生成配置。
+
+**第一步，定义业务组件。** 在 `ComponentsPath` 配置的组件目录中创建 `MoveComponents.cs`。普通组件使用非托管结构体，资源清理由 `Dispose` 负责。
+
+```csharp
+using GameFrame.Runtime;
+
+namespace GamePlay.Runtime
+{
+    public struct PositionComp : EffComponent
+    {
+        public float X;
+        public void Dispose() { }
+    }
+
+    public struct MoveRequestComp : EffComponent
+    {
+        public float Speed;
+        public void Dispose() { }
+    }
+}
+```
+
+**第二步，定义伴生组件。** 每个系统使用独立的非托管 `ICapabilityState` 类型，按 `<系统名>.Accompanying.cs` 命名文件。这里将 `MoveCapability.Accompanying.cs` 与系统放在同一目录。无需保存数据时，仍实现 `ICapabilityState`，省略实例字段并保留空的 `Dispose()`。所有组件都按列存储，每个实体占用独立的一行，空结构体每行占 1 字节。托管资源可通过句柄持有，释放时要能安全处理零值。
+
+```csharp
+using GameFrame.Runtime;
+
+namespace GamePlay.Runtime
+{
+    public struct MoveCapabilityStateComp : ICapabilityState
+    {
+        public float MovingSeconds;
+        public void Dispose() { }
+    }
+}
+```
+
+**第三步，实现 `MoveCapability.cs`。** `state` 已经是当前实体的伴生组件引用。移动请求的启用位控制激活和停用，停用后累计时间仍然保留。
+
+```csharp
+using GameFrame.Runtime;
+
+namespace GamePlay.Runtime
+{
+    public sealed class MoveCapability : CapabilitySystem<MoveCapabilityStateComp>
+    {
+        public override CapabilitysUpdateMode UpdateMode { get; protected set; }
+            = CapabilitysUpdateMode.Update;
+
+        protected override bool ShouldActivate(EffEntity entity, ref MoveCapabilityStateComp state)
+            => World.HasComp<MoveRequestComp>(entity);
+
+        protected override bool ShouldDeactivate(EffEntity entity, ref MoveCapabilityStateComp state)
+            => !World.HasComp<MoveRequestComp>(entity);
+
+        protected override void TickActive(EffEntity entity, ref MoveCapabilityStateComp state,
+            float deltaTime, float realElapseSeconds)
+        {
+            ref var position = ref World.GetComp<PositionComp>(entity);
+            position.X += World.GetComp<MoveRequestComp>(entity).Speed * deltaTime;
+            state.MovingSeconds += deltaTime;
+        }
+    }
+}
+```
+
+**第四步，生成注册表。** 确认能力所在程序集已列入 `AssemblyNames`。等待 Unity 编译完成，在非播放模式下执行 **GX框架工具 → 脚本生成 → 生成组件绑定脚本**。此操作会清空 `CompOutPutPath` 后重新生成组件访问代码、释放表和能力注册表。手写文件放在输出目录之外。只新增能力及伴生组件时，可以单独执行 **生成Capabilitys绑定脚本**。
+
+**第五步，在 `MoveWorld.cs` 中声明布局。** 示例使用项目已有的 `CapabilityTags.Tag_Count`。`AllComponents.TotalComponents` 已经包含伴生组件数量。
+
+```csharp
+using GameFrame.Runtime;
+
+namespace GamePlay.Runtime
+{
+    public sealed class MoveWorld : ECCWorld
+    {
+        private readonly struct Mover { }
+
+        public override void OnInitialize(int count)
+        {
+            base.OnInitialize(count);
+            InitCapabilitys(CapabilityTags.Tag_Count);
+            EstimateChildsCount(64);
+            AllComponents.AddComponents(this);
+            AllCapability.Register(this);
+
+            DefineLayout<Mover>(64, 32)
+                .Include<CapabilityComponent>()
+                .Include<PositionComp>()
+                .Include<MoveRequestComp>()
+                .Include<DestroyComp>()
+                .BindCapability<MoveCapability>();
+            BuildLayouts();
+        }
+
+        public EffEntity Spawn(float x)
+        {
+            var entity = CreateEntity<Mover>();
+            AddCompNoGet<PositionComp>(entity);
+            GetComp<PositionComp>(entity).X = x;
+            FinishEntityCreation(entity);
+            return entity;
+        }
+    }
+}
+```
+
+**第六步，验证移动和停用。** 在引用 `GameFrame.Runtime` 和 `GamePlay.Runtime` 的方法体中执行以下独立示例。它手动推进两帧，并在离开作用域时释放世界。
+
+```csharp
+using var world = new MoveWorld();
+world.OnInitialize(AllComponents.TotalComponents);
+var entity = world.Spawn(10f);
+UnityEngine.Debug.Assert(world.SupportsComponent<MoveRequestComp>(entity));
+UnityEngine.Debug.Assert(!world.HasComp<MoveRequestComp>(entity));
+UnityEngine.Debug.Assert(world.HasComp<MoveCapabilityStateComp>(entity));
+var moving = world.GetGroup(Matcher.SetAll(ComponentsID<MoveRequestComp>.TID));
+
+world.AddCompNoGet<MoveRequestComp>(entity);
+world.GetComp<MoveRequestComp>(entity).Speed = 4f;
+world.OnUpdate(0.5f, 0.5f);
+UnityEngine.Debug.Assert(moving.EntitiesMap.Count == 1);
+UnityEngine.Debug.Assert(world.GetComp<PositionComp>(entity).X == 12f);
+UnityEngine.Debug.Assert(world.GetComp<MoveCapabilityStateComp>(entity).MovingSeconds == 0.5f);
+
+world.RemoveComp<MoveRequestComp>(entity);
+world.OnUpdate(0.5f, 0.5f);
+UnityEngine.Debug.Assert(moving.EntitiesMap.Count == 0);
+UnityEngine.Debug.Assert(world.GetComp<PositionComp>(entity).X == 12f);
+UnityEngine.Debug.Assert(!world.IsCapabilityActive<MoveCapability>(entity));
+
+world.DestroyEntity(entity);
+```
+
+在框架管理的场景里，可以通过 `AddComponent<MoveWorld, int>(AllComponents.TotalComponents)` 创建世界，由框架驱动更新和释放。
 
 ### 3. 资源管理 (Assets)
 
@@ -229,7 +432,7 @@ GameObjectPool
 | 类 | 功能 |
 |----|------|
 | `AutoCreate` | 自动生成脚本 |
-| `AutoCreate.Capabilys` | 生成能力系统脚本 |
+| `AutoCreate.AutoBindingCapabilityScript()` | 扫描能力系统并生成 `AllCapabilitys.cs` 注册表 |
 | `CreateFiles` | 文件创建工具 |
 | `GamePlayAssembly` | 游戏程序集管理 |
 
@@ -325,7 +528,7 @@ GameObjectPool
 
 ### 3.2 性能优化
 
-- **组件数组**: 连续内存布局，提高缓存命中率
+- 同一块内的**组件数据按列连续存放**，能力系统只遍历声明了该能力的布局中的就绪行。
 - **对象池**: 减少 GC 压力
 - **延迟释放**: 避免频繁加载卸载资源
 - **优先队列**: 高效的定时器调度

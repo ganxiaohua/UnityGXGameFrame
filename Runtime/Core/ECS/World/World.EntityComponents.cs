@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 
 namespace GameFrame.Runtime
 {
@@ -6,67 +7,82 @@ namespace GameFrame.Runtime
     {
         public bool HasComp<T>(EffEntity entity) where T : unmanaged, EffComponent => HasComp(entity, ComponentsID<T>.TID);
 
-        public bool HasComp(EffEntity entity, int cid) => IsAlive(entity) && HasCompAt(entity.Id, cid);
+        public bool HasComp(EffEntity entity, int cid)
+        {
+            var chunk = FindChunk(entity);
+            return chunk != null && chunk.Has(cid, entity.RowIndex);
+        }
 
-        private bool HasCompAt(int entityId, int cid) =>
-            (uint)cid < (uint)MaxComponentCount && entityComponentFlags[entityId][cid];
+        public bool SupportsComponent<T>(EffEntity entity) where T : unmanaged, EffComponent =>
+            SupportsComponent(entity, ComponentsID<T>.TID);
+
+        public bool SupportsComponent(EffEntity entity, int cid) =>
+            FindChunk(entity)?.Layout.Contains(cid) == true;
 
         public bool HasComps(EffEntity entity, int[] cids)
         {
-            if (!IsAlive(entity)) return false;
-            foreach (int cid in cids) if (!HasCompAt(entity.Id, cid)) return false;
+            var chunk = FindChunk(entity);
+            if (chunk == null) return false;
+            foreach (int cid in cids) if (!chunk.Has(cid, entity.RowIndex)) return false;
             return true;
         }
 
         public bool HasAnyComp(EffEntity entity, int[] cids)
         {
-            if (!IsAlive(entity)) return false;
-            foreach (int cid in cids) if (HasCompAt(entity.Id, cid)) return true;
+            var chunk = FindChunk(entity);
+            if (chunk == null) return false;
+            foreach (int cid in cids) if (chunk.Has(cid, entity.RowIndex)) return true;
             return false;
         }
 
         public bool TryGetComp<T>(EffEntity entity, out T value) where T : unmanaged, EffComponent
         {
-            int cid = ComponentsID<T>.TID;
-            if (!HasComp(entity, cid)) { value = default; return false; }
-            value = *GetCompPtr<T>(entity.Id, cid);
-            return true;
+            var chunk = FindChunk(entity);
+            T* ptr = chunk == null ? null : chunk.Find<T>(entity.RowIndex);
+            value = ptr == null ? default : *ptr;
+            return ptr != null;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public ref T GetComp<T>(EffEntity entity) where T : unmanaged, EffComponent => ref *GetCompPtr<T>(entity);
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public T* GetCompPtr<T>(EffEntity entity) where T : unmanaged, EffComponent
         {
-            RequireEntity(entity);
-            int cid = ComponentsID<T>.TID;
-            if (!HasCompAt(entity.Id, cid)) throw new InvalidOperationException($"Entity {entity} does not have {typeof(T).FullName}.");
-            return GetCompPtr<T>(entity.Id, cid);
+            T* ptr = RequireChunk(entity).Find<T>(entity.RowIndex);
+            if (ptr == null) throw MissingComponent(entity, typeof(T));
+            return ptr;
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static InvalidOperationException MissingComponent(EffEntity entity, Type type) =>
+            new($"Entity {entity} does not have {type.FullName}.");
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void AddCompNoGet<T>(EffEntity entity) where T : unmanaged, EffComponent => AddComp<T>(entity);
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public T* AddComp<T>(EffEntity entity) where T : unmanaged, EffComponent
         {
-            RequireEntity(entity);
+            var chunk = RequireChunk(entity);
             int cid = ComponentsID<T>.TID;
-            ValidateComponentId(cid);
             if (componentDisposalDepth != 0)
                 throw new InvalidOperationException("Components cannot be added from a component's Dispose callback.");
-            if (components[cid] == null) throw new InvalidOperationException($"Register {typeof(T).FullName} before adding it.");
-            if (entityComponentFlags[entity.Id][cid]) throw new InvalidOperationException($"Entity already has component: {typeof(T).FullName}");
-            entityComponentIds[entity.Id].Add(cid);
-            entityComponentFlags[entity.Id][cid] = true;
-            Reactive(cid, entity);
-            // Notifications may remove the entity/component or expand storage; resolve again afterwards.
-            return GetCompPtr<T>(entity);
+            T* ptr = chunk.Add<T>(entity.RowIndex, cid);
+            if (chunk.IsReady(entity.RowIndex)) UpdateGroups(cid, entity);
+            return ptr;
         }
 
         public bool RemoveComp<T>(EffEntity entity) where T : unmanaged, EffComponent => RemoveComp(entity, ComponentsID<T>.TID);
 
         public bool RemoveComp(EffEntity entity, int cid)
         {
-            if (!HasComp(entity, cid)) return false;
-            ReleaseEntityComp(entity, cid, true);
+            var chunk = FindChunk(entity);
+            if (chunk == null || !chunk.Has(cid, entity.RowIndex)) return false;
+            if (componentInfo[cid].CapabilityState || (this is ECCWorld && cid == ComponentsID<CapabilityComponent>.TID))
+                throw new InvalidOperationException("Capability state is fixed by the layout.");
+            ReleaseEntityComp(chunk, entity.RowIndex, cid);
+            if (chunk.IsReady(entity.RowIndex) && chunk.OwnsRow(entity)) UpdateGroups(cid, entity);
             return true;
         }
 
@@ -74,23 +90,22 @@ namespace GameFrame.Runtime
 
         public void Reactive(EffEntity entity, int cid)
         {
-            RequireEntity(entity);
-            if (!HasCompAt(entity.Id, cid)) throw new InvalidOperationException($"Entity {entity} does not have component {cid}.");
-            Reactive(cid, entity);
+            var chunk = RequireChunk(entity);
+            if (!chunk.Has(cid, entity.RowIndex)) throw new InvalidOperationException($"Entity {entity} does not have component {cid}.");
+            if (chunk.IsReady(entity.RowIndex)) UpdateGroups(cid, entity);
         }
 
-        private void ReleaseEntityComp(EffEntity entity, int cid, bool reactive)
+        private void ReleaseEntityComp(StorageChunk chunk, int row, int cid)
         {
             // Clear membership first so recursive disposal cannot release the same component twice.
-            entityComponentFlags[entity.Id][cid] = false;
-            entityComponentIds[entity.Id].RemoveSwapBack(cid);
+            int size = componentInfo[cid].Stride;
+            var ptr = chunk.Remove(row, cid, size);
             componentDisposalDepth++;
-            try { ComponentDisposeAction.ComponentDisposeActions[cid](GetCompBytes(entity.Id, cid)); }
+            try { ComponentDisposeAction.ComponentDisposeActions[cid](ptr); }
             finally
             {
-                ClearComp(entity.Id, cid);
+                Unity.Collections.LowLevel.Unsafe.UnsafeUtility.MemClear(ptr, size);
                 componentDisposalDepth--;
-                if (reactive) Reactive(cid, entity);
             }
         }
     }

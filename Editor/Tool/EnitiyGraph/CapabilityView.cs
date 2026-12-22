@@ -38,7 +38,7 @@ namespace GameFrame.Editor
         private static readonly Color LateUpdateColor = new Color(0.45f, 0.84f, 0.36f, 1f);
         private static readonly Color FixedUpdateForEndEcsColor = new Color(0.70f, 0.55f, 0.95f, 1f);
         private static readonly Color DimAccentColor = new Color(0.38f, 0.41f, 0.46f, 1f);
-        private static readonly Color[] StateColor = {UnknownColor, IdleColor, ActiveColor, LockedColor};
+        private static readonly Color[] StateColor = {UnknownColor, IdleColor, ActiveColor, LockedColor, UnknownColor};
 
         private static readonly Color DarkBackground = new Color(0.105f, 0.115f, 0.13f, 1f);
         private static readonly Color LightBackground = new Color(0.78f, 0.80f, 0.84f, 1f);
@@ -59,14 +59,11 @@ namespace GameFrame.Editor
         private EffEntity effEntity;
         private World world;
         private ECCWorld eccWorld;
-        private readonly List<CapabilityBase> capabilityBaseUpdateMode = new List<CapabilityBase>();
-        private readonly List<CapabilityBase> capabilityBaseFixUpdateMode = new List<CapabilityBase>();
-        private readonly List<CapabilityBase> capabilityBaseLateUpdateMode = new List<CapabilityBase>();
-        private readonly List<CapabilityBase> capabilityBaseFixUpdateForEndEcsMode = new List<CapabilityBase>();
-        private ArrayExSimilar[] updateMode;
-        private ArrayExSimilar[] fixUpdateMode;
-        private ArrayExSimilar[] lateUpdateMode;
-        private ArrayExSimilar[] fixUpdateForEndEcsMode;
+        private readonly List<CapabilitySystem> updateSystems = new List<CapabilitySystem>();
+        private readonly List<CapabilitySystem> fixedUpdateSystems = new List<CapabilitySystem>();
+        private readonly List<CapabilitySystem> lateUpdateSystems = new List<CapabilitySystem>();
+        private readonly List<CapabilitySystem> endFixedUpdateSystems = new List<CapabilitySystem>();
+        private readonly Dictionary<CapabilitySystem, ArrayExSimilar> timelines = new();
         private int tailFrame;
         private int headFrame;
         private bool isShowFocusedOnly;
@@ -110,23 +107,7 @@ namespace GameFrame.Editor
             headFrame = 0;
             isShowFocusedOnly = false;
             scrollPosition = Vector2.zero;
-            capabilityBaseUpdateMode.Clear();
-            capabilityBaseFixUpdateMode.Clear();
-            capabilityBaseLateUpdateMode.Clear();
-            capabilityBaseFixUpdateForEndEcsMode.Clear();
-            if (eccWorld is ECCWorldUnityEcs unityEcsWorld)
-            {
-                unityEcsWorld.SetCapability(effEntity, capabilityBaseUpdateMode, capabilityBaseFixUpdateMode, capabilityBaseLateUpdateMode,
-                    capabilityBaseFixUpdateForEndEcsMode);
-            }
-            else
-            {
-                eccWorld.SetCapability(effEntity, capabilityBaseUpdateMode, capabilityBaseFixUpdateMode, capabilityBaseLateUpdateMode);
-            }
-            updateMode = new ArrayExSimilar[capabilityBaseUpdateMode.Count];
-            fixUpdateMode = new ArrayExSimilar[capabilityBaseFixUpdateMode.Count];
-            lateUpdateMode = new ArrayExSimilar[capabilityBaseLateUpdateMode.Count];
-            fixUpdateForEndEcsMode = new ArrayExSimilar[capabilityBaseFixUpdateForEndEcsMode.Count];
+            timelines.Clear();
         }
 
         protected override void OnBeginDrawEditors()
@@ -147,12 +128,10 @@ namespace GameFrame.Editor
                 return;
             }
 
-            if (EditorApplication.isPlaying && !EditorApplication.isPaused)
+            bool sample = EditorApplication.isPlaying && !EditorApplication.isPaused;
+            RefreshCapabilities(sample);
+            if (sample)
             {
-                SetData(capabilityBaseUpdateMode, updateMode);
-                SetData(capabilityBaseFixUpdateMode, fixUpdateMode);
-                SetData(capabilityBaseLateUpdateMode, lateUpdateMode);
-                SetData(capabilityBaseFixUpdateForEndEcsMode, fixUpdateForEndEcsMode);
                 tailFrame++;
                 if (tailFrame >= FrameSize)
                 {
@@ -167,30 +146,50 @@ namespace GameFrame.Editor
 
             scrollPosition = EditorGUILayout.BeginScrollView(scrollPosition, false, true);
             GUILayout.Space(4f);
-            DrawSection("Update", "Per-frame capability sampling", capabilityBaseUpdateMode, updateMode, ActiveColor);
+            DrawSection("Update", "Per-frame capability sampling", updateSystems, ActiveColor);
             GUILayout.Space(10f);
-            DrawSection("Fixed Update", "Physics-step capability sampling", capabilityBaseFixUpdateMode, fixUpdateMode, LockedColor);
+            DrawSection("Fixed Update", "Physics-step capability sampling", fixedUpdateSystems, LockedColor);
             GUILayout.Space(10f);
-            DrawSection("Fixed Update After ECS", "After ECS fixed-step completion", capabilityBaseFixUpdateForEndEcsMode,
-                fixUpdateForEndEcsMode, FixedUpdateForEndEcsColor);
+            DrawSection("Fixed Update After ECS", "After ECS fixed-step completion", endFixedUpdateSystems, FixedUpdateForEndEcsColor);
             GUILayout.Space(10f);
-            DrawSection("Late Update", "Post-animation capability sampling", capabilityBaseLateUpdateMode, lateUpdateMode, LateUpdateColor);
+            DrawSection("Late Update", "Post-animation capability sampling", lateUpdateSystems, LateUpdateColor);
             GUILayout.Space(12f);
             EditorGUILayout.EndScrollView();
         }
 
-        private void SetData(List<CapabilityBase> baseMode, ArrayExSimilar[] capabilityTypes)
+        private void RefreshCapabilities(bool sample)
         {
-            int count = baseMode.Count;
-            for (int i = 0; i < count; i++)
+            updateSystems.Clear();
+            fixedUpdateSystems.Clear();
+            lateUpdateSystems.Clear();
+            endFixedUpdateSystems.Clear();
+            var systems = eccWorld.CapabilitySystems;
+            for (int i = 0; i < systems.Count; i++)
             {
-                var capability = baseMode[i];
-                capabilityTypes[i] ??= new ArrayExSimilar(FrameSize, capability.GetType().Name);
-                bool isLock = false;
-                if (capability.TagList != null)
-                    isLock = eccWorld.IsBindCapability(effEntity, capability.TagList);
-                capabilityTypes[i].Add(tailFrame % FrameSize,
-                    (int) (isLock ? CapabilityType.Lock : (capability.IsActive ? CapabilityType.Action : CapabilityType.NotAction)), headFrame);
+                var system = systems[i];
+                if (!world.SupportsComponent(effEntity, system.StateComponentId))
+                    continue;
+
+                var list = system.UpdateMode switch
+                {
+                    CapabilitysUpdateMode.Update => updateSystems,
+                    CapabilitysUpdateMode.FixedUpdate => fixedUpdateSystems,
+                    CapabilitysUpdateMode.LateUpdate => lateUpdateSystems,
+                    CapabilitysUpdateMode.FixedUpdateForEndEcs => endFixedUpdateSystems,
+                    _ => throw new ArgumentOutOfRangeException(nameof(system.UpdateMode))
+                };
+                list.Add(system);
+
+                if (!sample) continue;
+                if (!timelines.TryGetValue(system, out var timeline))
+                {
+                    timeline = new ArrayExSimilar(FrameSize, system.GetType().Name);
+                    timelines.Add(system, timeline);
+                }
+
+                var state = world.GetComp<CapabilityComponent>(effEntity).IsBlock(system.Tags) ? CapabilityType.Lock :
+                    eccWorld.IsCapabilityActive(effEntity, system) ? CapabilityType.Action : CapabilityType.NotAction;
+                timeline.Add(tailFrame % FrameSize, (int)state, headFrame);
             }
         }
 
@@ -217,8 +216,8 @@ namespace GameFrame.Editor
 
         private void DrawToolbar()
         {
-            int totalCount = capabilityBaseUpdateMode.Count + capabilityBaseFixUpdateMode.Count + capabilityBaseLateUpdateMode.Count +
-                             capabilityBaseFixUpdateForEndEcsMode.Count;
+            int totalCount = updateSystems.Count + fixedUpdateSystems.Count + lateUpdateSystems.Count +
+                             endFixedUpdateSystems.Count;
             int focusedCount = CountFocusedRows();
             Rect rect = GUILayoutUtility.GetRect(0f, ToolbarHeight, GUILayout.ExpandWidth(true));
             EditorGUI.DrawRect(rect, PanelColor);
@@ -263,7 +262,7 @@ namespace GameFrame.Editor
             return x + swatch.width + 6f + labelSize.x;
         }
 
-        private void DrawSection(string title, string subtitle, List<CapabilityBase> capabilities, ArrayExSimilar[] timelines, Color accent)
+        private void DrawSection(string title, string subtitle, List<CapabilitySystem> capabilities, Color accent)
         {
             var focused = new List<int>();
             var normal = new List<int>();
@@ -280,12 +279,12 @@ namespace GameFrame.Editor
             }
 
             int rowIndex = 0;
-            rowIndex = DrawCapabilityGroup(capabilities, timelines, focused, rowIndex, focused.Count > 0, accent);
+            rowIndex = DrawCapabilityGroup(capabilities, focused, rowIndex, focused.Count > 0, accent);
             if (!isShowFocusedOnly)
-                DrawCapabilityGroup(capabilities, timelines, normal, rowIndex, focused.Count > 0, accent);
+                DrawCapabilityGroup(capabilities, normal, rowIndex, focused.Count > 0, accent);
         }
 
-        private int DrawCapabilityGroup(List<CapabilityBase> capabilities, ArrayExSimilar[] timelines, List<int> indices, int rowIndex, bool hasFocusedRows,
+        private int DrawCapabilityGroup(List<CapabilitySystem> capabilities, List<int> indices, int rowIndex, bool hasFocusedRows,
             Color accent)
         {
             for (int i = 0; i < indices.Count; i++)
@@ -293,7 +292,7 @@ namespace GameFrame.Editor
                 int capabilityIndex = indices[i];
                 string name = capabilities[capabilityIndex].GetType().Name;
                 bool focused = IsCapabilityFocused(capabilities[capabilityIndex]);
-                ArrayExSimilar timeline = timelines != null && capabilityIndex < timelines.Length ? timelines[capabilityIndex] : null;
+                timelines.TryGetValue(capabilities[capabilityIndex], out var timeline);
                 DrawTrack(name, timeline, rowIndex, capabilities[capabilityIndex], focused, hasFocusedRows && !focused, accent);
                 rowIndex++;
             }
@@ -333,7 +332,7 @@ namespace GameFrame.Editor
             }
         }
 
-        private void DrawTrack(string name, ArrayExSimilar timeline, int rowIndex, CapabilityBase capability, bool focused, bool dimmed, Color accentColor)
+        private void DrawTrack(string name, ArrayExSimilar timeline, int rowIndex, CapabilitySystem capability, bool focused, bool dimmed, Color accentColor)
         {
             Rect rowRect = GUILayoutUtility.GetRect(LabelWidth + 260f, RowHeight, GUILayout.ExpandWidth(true));
             if (focused)
@@ -401,7 +400,7 @@ namespace GameFrame.Editor
             DrawFocusedCapabilityDetails(capability, focused, dimmed);
         }
 
-        private void DrawFocusedCapabilityDetails(CapabilityBase capability, bool focused, bool dimmed)
+        private void DrawFocusedCapabilityDetails(CapabilitySystem capability, bool focused, bool dimmed)
         {
             if (!focused || capability == null)
                 return;
@@ -440,7 +439,7 @@ namespace GameFrame.Editor
             GUILayout.FlexibleSpace();
         }
 
-        private void CollectCapabilityIndices(List<CapabilityBase> capabilities, List<int> focused, List<int> normal)
+        private void CollectCapabilityIndices(List<CapabilitySystem> capabilities, List<int> focused, List<int> normal)
         {
             focused.Clear();
             normal.Clear();
@@ -455,13 +454,13 @@ namespace GameFrame.Editor
 
         private int CountFocusedRows()
         {
-            return CountFocusedRows(capabilityBaseUpdateMode) +
-                   CountFocusedRows(capabilityBaseFixUpdateMode) +
-                   CountFocusedRows(capabilityBaseFixUpdateForEndEcsMode) +
-                   CountFocusedRows(capabilityBaseLateUpdateMode);
+            return CountFocusedRows(updateSystems) +
+                   CountFocusedRows(fixedUpdateSystems) +
+                   CountFocusedRows(endFixedUpdateSystems) +
+                   CountFocusedRows(lateUpdateSystems);
         }
 
-        private int CountFocusedRows(List<CapabilityBase> capabilities)
+        private int CountFocusedRows(List<CapabilitySystem> capabilities)
         {
             int count = 0;
             for (int i = 0; i < capabilities.Count; i++)
@@ -475,18 +474,25 @@ namespace GameFrame.Editor
 
         private void ClearFocusedCapabilities()
         {
-            ClearFocusedCapabilities(capabilityBaseUpdateMode);
-            ClearFocusedCapabilities(capabilityBaseFixUpdateMode);
-            ClearFocusedCapabilities(capabilityBaseLateUpdateMode);
-            ClearFocusedCapabilities(capabilityBaseFixUpdateForEndEcsMode);
+            ClearFocusedCapabilities(updateSystems);
+            ClearFocusedCapabilities(fixedUpdateSystems);
+            ClearFocusedCapabilities(lateUpdateSystems);
+            ClearFocusedCapabilities(endFixedUpdateSystems);
             isShowFocusedOnly = false;
         }
 
-        private static string BuildCapabilitySnapshot(CapabilityBase capability)
+        private string BuildCapabilitySnapshot(CapabilitySystem capability)
         {
             var builder = new StringBuilder(512);
-            builder.AppendLine($"{capability.GetType().Name}  IsActive:{capability.IsActive}  UpdateMode:{capability.UpdateMode}");
-            AppendInspectableFields(builder, capability, capability.GetType(), 0);
+            bool active = eccWorld.IsCapabilityActive(effEntity, capability);
+            builder.AppendLine($"{capability.GetType().Name}  IsActive:{active}  UpdateMode:{capability.UpdateMode}  Order:{capability.TickGroupOrder}");
+            int cid = capability.StateComponentId;
+            if (world.HasComp(effEntity, cid))
+            {
+                var type = ComponentsID2Type.ComponentsTypes[cid];
+                builder.AppendLine(type.Name);
+                AppendInspectableFields(builder, ComponentView.ReadSnapshot(world, effEntity, type), type, 1);
+            }
             return builder.ToString().TrimEnd();
         }
 
@@ -605,7 +611,7 @@ namespace GameFrame.Editor
             builder.AppendLine(text);
         }
 
-        private void ClearFocusedCapabilities(List<CapabilityBase> capabilities)
+        private void ClearFocusedCapabilities(List<CapabilitySystem> capabilities)
         {
             for (int i = 0; i < capabilities.Count; i++)
             {
@@ -613,12 +619,12 @@ namespace GameFrame.Editor
             }
         }
 
-        private static bool IsCapabilityFocused(CapabilityBase capability)
+        private static bool IsCapabilityFocused(CapabilitySystem capability)
         {
             return capability != null && EditorPrefs.GetBool(GetCapabilityFocusKey(capability), false);
         }
 
-        private static void SetCapabilityFocused(CapabilityBase capability, bool focused)
+        private static void SetCapabilityFocused(CapabilitySystem capability, bool focused)
         {
             if (capability == null)
                 return;
@@ -626,7 +632,7 @@ namespace GameFrame.Editor
             EditorPrefs.SetBool(GetCapabilityFocusKey(capability), focused);
         }
 
-        private static string GetCapabilityFocusKey(CapabilityBase capability)
+        private static string GetCapabilityFocusKey(CapabilitySystem capability)
         {
             var type = capability.GetType();
             return $"{FocusedCapabilityEditorPrefsPrefix}{type.FullName ?? type.Name}";
@@ -739,14 +745,11 @@ namespace GameFrame.Editor
             effEntity = default;
             world = null;
             eccWorld = null;
-            capabilityBaseUpdateMode.Clear();
-            capabilityBaseFixUpdateMode.Clear();
-            capabilityBaseLateUpdateMode.Clear();
-            capabilityBaseFixUpdateForEndEcsMode.Clear();
-            updateMode = null;
-            fixUpdateMode = null;
-            lateUpdateMode = null;
-            fixUpdateForEndEcsMode = null;
+            updateSystems.Clear();
+            fixedUpdateSystems.Clear();
+            lateUpdateSystems.Clear();
+            endFixedUpdateSystems.Clear();
+            timelines.Clear();
             sWindow = null;
         }
     }

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 
 namespace GameFrame.Runtime
@@ -78,6 +78,7 @@ namespace GameFrame.Runtime
                 EntityHouse.Instance.RemoveEntity(system.Value);
             }
 
+            systems.Clear();
             updateSystems.Clear();
             fixedUpdateSystems.Clear();
             lateUpdateSystems.Clear();

@@ -1,7 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Runtime.InteropServices;
-using UnityEngine;
+﻿using System.Runtime.InteropServices;
 
 namespace GameFrame.Runtime
 {
@@ -9,44 +6,45 @@ namespace GameFrame.Runtime
     public partial struct CapabilityComponent : EffComponent
     {
         private int arrayIndex;
+        private int tagCount;
 
-        public void Init(int maxCount)
+        public void Init(int maxCount) => tagCount = maxCount;
+
+        public void Block(int index, CapabilitySystem instigator)
         {
-            arrayIndex = ArrayDatas<int>.Instance.AddArrayDatas(maxCount);
+            // Most entities never block a tag. Allocate counters only for those that do.
+            if (arrayIndex == 0)
+                arrayIndex = ArrayDatas<int>.Instance.AddArrayDatas(tagCount) + 1;
 #if UNITY_EDITOR
-            InitDebug();
-#endif
-        }
-
-
-        public void Block(int index, CapabilityBase instigators)
-        {
-#if UNITY_EDITOR
-            if (!CanBlock(index, instigators))
+            if (!CanBlock(index, instigator))
                 return;
 #endif
-            var tags = ArrayDatas<int>.Instance.GetArrayDatas(arrayIndex);
+            var tags = ArrayDatas<int>.Instance.GetArrayDatas(arrayIndex - 1);
             tags[index]++;
         }
 
-        public void UnBlock(int index, CapabilityBase instigators)
+        public void UnBlock(int index, CapabilitySystem instigator)
         {
 #if UNITY_EDITOR
-            CanUnBlock(index, instigators);
+            if (!CanUnBlock(index, instigator))
+                return;
 #endif
-            var tags = ArrayDatas<int>.Instance.GetArrayDatas(arrayIndex);
-            tags[index] = Mathf.Max(0, --tags[index]);
+            if (arrayIndex == 0) return;
+            var tags = ArrayDatas<int>.Instance.GetArrayDatas(arrayIndex - 1);
+            if (tags[index] > 0)
+                tags[index]--;
         }
 
-        public bool IsBlock(List<int> indexs)
+        public bool IsBlock(int[] indices)
         {
-            var tags = ArrayDatas<int>.Instance.GetArrayDatas(arrayIndex);
-            foreach (var index in indexs)
+            if (arrayIndex == 0 || indices == null || indices.Length == 0)
+                return false;
+
+            var tags = ArrayDatas<int>.Instance.GetArrayDatas(arrayIndex - 1);
+            foreach (var index in indices)
             {
                 if (tags[index] > 0)
-                {
                     return true;
-                }
             }
 
             return false;
@@ -54,20 +52,12 @@ namespace GameFrame.Runtime
 
         public void Dispose()
         {
-            ArrayDatas<int>.Instance.RemoveDatas(arrayIndex);
+            if (arrayIndex == 0) return;
+            ArrayDatas<int>.Instance.RemoveDatas(arrayIndex - 1);
+            arrayIndex = 0;
 #if UNITY_EDITOR
             DisposeDebug();
 #endif
         }
-
-        // public override bool Equals(object obj)
-        // {
-        //     return obj is CapabilityComponent other && Equals(other);
-        // }
-
-        // public override int GetHashCode()
-        // {
-        //     return HashCode.Combine(arrayIndex);
-        // }
     }
 }

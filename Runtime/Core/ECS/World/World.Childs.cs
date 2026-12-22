@@ -1,28 +1,20 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 namespace GameFrame.Runtime
 {
     public partial class World
     {
-        private struct EntitySlot
-        {
-            internal ulong Generation;
-            internal IEntity.EntityState State;
-            internal bool Destroying;
-        }
-
         private JumpIndexArray<EffEntity> children;
-        private EntitySlot[] entitySlots;
         private string[] entityNames;
-        private bool[][] entityComponentFlags;
-        private List<int>[] entityComponentIds;
-        private readonly Stack<int> heritageId = new();
+        private readonly Stack<int> freeIds = new();
         private int componentDisposalDepth;
         private bool disposing;
         private bool initialized;
         // Shared across worlds; retained when entering Play Mode without domain reload.
         private static ulong nextEntityGeneration;
+        internal static ulong LastEntityGeneration => nextEntityGeneration;
         public EntityEnumerable Children => new EntityEnumerable(children);
         public EntityEnumerable Entities => Children;
         public int ChildsCount => children.Count;
@@ -37,12 +29,7 @@ namespace GameFrame.Runtime
         private void InitializeChilds()
         {
             children = new JumpIndexArray<EffEntity>();
-            entitySlots = Array.Empty<EntitySlot>();
             entityNames = Array.Empty<string>();
-            entityComponentFlags = Array.Empty<bool[]>();
-            entityComponentIds = Array.Empty<List<int>>();
-            heritageId.Clear();
-            ecsSerialId = 0;
             disposing = false;
             initialized = true;
         }
@@ -51,40 +38,52 @@ namespace GameFrame.Runtime
         {
             RequireWorld();
             if (children.isInit) throw new InvalidOperationException("Entity storage has already been initialized.");
-            count = Math.Max(1, count);
-            children.Init(count);
-            EnsureEntityCapacity(count);
-            InitComponents(count);
+            EnsureEntityCapacity(Math.Max(1, count));
+            InitComponents();
         }
 
         private void EnsureEntityCapacity(int count)
         {
-            if (count <= entitySlots.Length) return;
-            Array.Resize(ref entitySlots, count);
+            if (count <= entityNames.Length) return;
+            count = Math.Max(count, entityNames.Length * 2);
+            if (children.isInit) children.EnsureCapacity(count);
+            else children.Init(count);
             Array.Resize(ref entityNames, count);
-            Array.Resize(ref entityComponentFlags, count);
-            Array.Resize(ref entityComponentIds, count);
         }
 
         public EffEntity CreateEntity()
         {
             RequireWorld();
+            if (layouts.Count == 0) BuildLayouts();
+            if (layouts.Count != 1)
+                throw new InvalidOperationException("Use CreateEntity<TLayout>() to select an entity layout.");
+            return CreateEntity(layouts[0]);
+        }
+
+        public EffEntity CreateEntity<TLayout>()
+        {
+            RequireWorld();
+            if (!layoutsByType.TryGetValue(typeof(TLayout), out var layout))
+                throw new InvalidOperationException($"Unknown entity layout {typeof(TLayout)}.");
+            return CreateEntity(layout);
+        }
+
+        private EffEntity CreateEntity(StorageLayout layout)
+        {
             if (disposing || componentDisposalDepth != 0)
                 throw new InvalidOperationException("Entities cannot be created during world or component disposal.");
-            if (!children.isInit) throw new InvalidOperationException("Initialize entity storage before creating entities.");
-            if (!heritageId.TryPop(out int id)) id = ecsSerialId++;
-            children.EnsureCapacity(Math.Max(children.AllCount * (id >= children.AllCount ? 2 : 1), id + 1));
-            EnsureEntityCapacity(children.AllCount);
-            Expansion();
-            var entity = new EffEntity(id, checked(++nextEntityGeneration));
-            entitySlots[id] = new EntitySlot { Generation = entity.Generation, State = IEntity.EntityState.IsRunning };
-            entityComponentFlags[id] ??= new bool[MaxComponentCount];
-            entityComponentIds[id] ??= new List<int>(MaxComponentCount);
+            if (!layoutsBuilt) throw new InvalidOperationException("Call BuildLayouts before creating entities.");
+            // With no holes left, live IDs span [0, Count).
+            bool recycled = freeIds.TryPeek(out int id);
+            if (!recycled) id = children.Count;
+            EnsureEntityCapacity(id + 1);
+            var entity = layout.Allocate(id, checked(++nextEntityGeneration));
+            if (recycled) freeIds.Pop();
             children.Set(id, entity);
             try
             {
                 OnEntityCreated(entity);
-                foreach (var group in groups.Values) group.HandleEntitySilently(entity);
+                if (this is not ECCWorld && FindChunk(entity) is { } chunk) PublishEntity(entity, chunk);
                 return entity;
             }
             catch
@@ -94,53 +93,67 @@ namespace GameFrame.Runtime
             }
         }
 
+        internal void PublishEntity(EffEntity entity, StorageChunk chunk)
+        {
+            chunk.Publish(entity.RowIndex);
+            if (groups.Count != 0)
+                foreach (var entry in groups.Values) UpdateGroup(entry, entity);
+        }
+
         protected virtual void OnEntityCreated(EffEntity entity) { }
         protected virtual void OnEntityDestroying(EffEntity entity) { }
 
-        public bool IsAlive(EffEntity entity) => initialized && entity.Generation != 0 &&
-            (uint)entity.Id < (uint)entitySlots.Length && entitySlots[entity.Id].Generation == entity.Generation &&
-            entitySlots[entity.Id].State == IEntity.EntityState.IsRunning;
-
-        internal void RequireEntity(EffEntity entity)
-        {
-            if (!IsAlive(entity)) throw new InvalidOperationException($"Entity {entity} is not alive in this world.");
-        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool IsAlive(EffEntity entity) => FindChunk(entity) != null;
 
         public bool DestroyEntity(EffEntity entity)
         {
-            if (!IsAlive(entity) || entitySlots[entity.Id].Destroying) return false;
-            int id = entity.Id;
-            entitySlots[id].Destroying = true;
+            var chunk = FindChunk(entity);
+            int row = entity.RowIndex;
+            if (chunk == null || chunk.IsDestroying(row)) return false;
+            if ((chunk.InitializingMask & (1UL << row)) != 0)
+                throw new InvalidOperationException("Cannot destroy an entity inside its own initialization callback.");
+            chunk.BeginDestroy(row);
             // Capability callbacks must still be able to read/remove Owner components.
             OnEntityDestroying(entity);
-            entitySlots[id].State = IEntity.EntityState.IsClear;
-            foreach (var group in groups.Values) group.HandleEntity(entity);
-            var ids = entityComponentIds[id];
-            while (ids.Count != 0) ReleaseEntityComp(entity, ids[ids.Count - 1], false);
-            entityNames[id] = null;
-            children.Remove(id);
-            entitySlots[id].Destroying = false;
-            heritageId.Push(id);
+            chunk.Invalidate(row);
+            foreach (var entry in groups.Values) entry.group.EntitiesMap.Remove(entity);
+            var ids = chunk.Layout.ComponentIds;
+            for (int i = ids.Count - 1; i >= 0; i--)
+                if (chunk.Has(ids[i], row)) ReleaseEntityComp(chunk, row, ids[i]);
+            chunk.Layout.Release(chunk, row);
+            entityNames[entity.Id] = null;
+            children.Remove(entity.Id);
+            freeIds.Push(entity.Id);
             return true;
         }
 
-        public string GetName(EffEntity entity) { RequireEntity(entity); return entityNames[entity.Id]; }
-        public void SetName(EffEntity entity, string name) { RequireEntity(entity); entityNames[entity.Id] = name; }
-        public IReadOnlyList<int> GetComponentIds(EffEntity entity) { RequireEntity(entity); return entityComponentIds[entity.Id]; }
+        public string GetName(EffEntity entity) { RequireChunk(entity); return entityNames[entity.Id]; }
+        public void SetName(EffEntity entity, string name) { RequireChunk(entity); entityNames[entity.Id] = name; }
+
+        /// <summary>Enabled components in layout declaration order.</summary>
+        public IReadOnlyList<int> GetComponentIds(EffEntity entity)
+        {
+            var chunk = RequireChunk(entity);
+            var ids = new List<int>(chunk.Layout.ColumnCount);
+            foreach (int cid in chunk.Layout.ComponentIds)
+                if (chunk.Has(cid, entity.RowIndex)) ids.Add(cid);
+            return ids;
+        }
+
         public IEntity.EntityState GetState(EffEntity entity) => IsAlive(entity) ? IEntity.EntityState.IsRunning : IEntity.EntityState.IsClear;
 
         private void DisposeChilds()
         {
             if (children.isInit)
             {
-                foreach (var entity in children) DestroyEntity(entity);
+                // A destruction callback can also destroy another child.
+                for (int i = children.Count - 1; i >= 0; i--)
+                    if (i < children.Count) DestroyEntity(children[children.IndexList[i]]);
                 children.Dispose();
             }
-            heritageId.Clear();
-            entitySlots = Array.Empty<EntitySlot>();
+            freeIds.Clear();
             entityNames = Array.Empty<string>();
-            entityComponentFlags = Array.Empty<bool[]>();
-            entityComponentIds = Array.Empty<List<int>>();
         }
     }
 }

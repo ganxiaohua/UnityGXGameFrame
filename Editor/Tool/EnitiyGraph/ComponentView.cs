@@ -6,7 +6,6 @@ using Sirenix.OdinInspector;
 using Sirenix.OdinInspector.Editor;
 using UnityEditor;
 using UnityEngine;
-using Enumerable = System.Linq.Enumerable;
 using OdinEditorWindow = Sirenix.OdinInspector.Editor.OdinEditorWindow;
 using PropertyTree = Sirenix.OdinInspector.Editor.PropertyTree;
 
@@ -24,8 +23,11 @@ namespace GameFrame.Editor
         [HideInInspector]
         private Action<Type> func;
 
-        public void Init(Type type, Action<Type> func)
+        internal int ComponentId { get; private set; }
+
+        internal void Init(int id, Type type, Action<Type> func)
         {
+            ComponentId = id;
             componentType = type;
             componentName = type.Name;
             this.func = func;
@@ -195,7 +197,7 @@ namespace GameFrame.Editor
                 if (!TryGetVisibleComponentType(cid, out Type componentType))
                     continue;
 
-                object ecsComponent = GetComponentAccessors(componentType).Read(world, effEntity);
+                object ecsComponent = ReadSnapshot(world, effEntity, componentType);
                 object ecsComponentExternal = InvokeGetDataIfExists(ecsComponent);
                 bool focused = IsComponentFocused(componentType);
                 DrawComponentCard(cid, componentType, ecsComponentExternal ?? ecsComponent, focused, focusedComponentCount > 0 && !focused);
@@ -401,6 +403,8 @@ namespace GameFrame.Editor
                 for (int i = 0; i < sAllEcsComponents.Count; i++)
                 {
                     var info = sAllEcsComponents[i];
+                    if (world.HasComp(effEntity, info.ComponentId))
+                        continue;
                     if (!string.IsNullOrEmpty(componentSearch) && !info.IsMatch(componentSearch))
                         continue;
 
@@ -466,11 +470,14 @@ namespace GameFrame.Editor
                 return false;
 
             componentType = ComponentsID2Type.ComponentsTypes[cid];
-            if (componentType == typeof(CapabilityComponent))
+            if (IsCapabilityComponent(componentType))
                 return false;
 
             return world.HasComp(effEntity, cid);
         }
+
+        private static bool IsCapabilityComponent(Type type) =>
+            type == typeof(CapabilityComponent) || typeof(ICapabilityState).IsAssignableFrom(type);
 
         private int CountFocusedComponents()
         {
@@ -556,6 +563,9 @@ namespace GameFrame.Editor
                 GetComponentAccessors(componentType).Write(world, effEntity, tree.WeakTargets[0]);
             world.Reactive(effEntity, cid);
         }
+
+        internal static object ReadSnapshot(World world, EffEntity entity, Type componentType) =>
+            GetComponentAccessors(componentType).Read(world, entity);
 
         private static ComponentAccessors GetComponentAccessors(Type componentType)
         {
@@ -646,26 +656,15 @@ namespace GameFrame.Editor
         private void BuildComponentOptions()
         {
             sAllEcsComponents.Clear();
-            if (ComponentsID2Type.Count == 0)
-                return;
-
             Action<Type> action = AddComponent;
-            var baseType = typeof(EffComponent);
-            AddComponentOptions(GamePlayAssembly.GetAssembly().GetTypes(), baseType, action);
-            AddComponentOptions(typeof(GXGameFrame).Assembly.GetTypes(), baseType, action);
-        }
-
-        private static void AddComponentOptions(Type[] types, Type baseType, Action<Type> action)
-        {
-            var derivedTypes = Enumerable.ToList(Enumerable.Where(types, type =>
-                type.IsValueType &&
-                !type.IsAbstract &&
-                baseType.IsAssignableFrom(type)));
-
-            foreach (var item in derivedTypes)
+            for (int cid = 0; cid < ComponentsID2Type.Count; cid++)
             {
+                var type = ComponentsID2Type.ComponentsTypes[cid];
+                if (IsCapabilityComponent(type) || !world.SupportsComponent(effEntity, cid))
+                    continue;
+
                 var component = new ComponentInfo();
-                component.Init(item, action);
+                component.Init(cid, type, action);
                 sAllEcsComponents.Add(component);
             }
         }

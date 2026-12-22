@@ -5,7 +5,7 @@
 using GameFrame.Runtime;
 public static partial class  AllComponents {{
     
-    public const int TotalComponents = {0};
+    public const int TotalComponents = {0} + AllCapability.StateCount;
     public static void AddComponents(World world)
     {{
         {1}

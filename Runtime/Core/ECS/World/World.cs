@@ -5,8 +5,9 @@ using GameFrame.Runtime.WorldData;
 namespace GameFrame.Runtime
 {
     /// <summary>
-    /// Main-thread entity/component access. Reacquire component refs and pointers after storage
-    /// expansion, removal or destruction. Async callers must capture and check Versions after awaits.
+    /// Main-thread entity/component access. Growing a layout does not move existing rows.
+    /// Component refs and pointers expire on removal, entity destruction or world disposal.
+    /// Async callers must verify Versions and entity lifetime before reacquiring components.
     /// </summary>
     public abstract partial class World : IEntity, IVersions, IInitializeSystem<int>, IUpdateSystem, IFixedUpdateSystem, ILateUpdateSystem
     {
@@ -24,8 +25,6 @@ namespace GameFrame.Runtime
 
         public int MaxComponentCount { get; private set; }
 
-        private int ecsSerialId;
-
         public float DeltaTime { get; private set; }
 
         public float FixedDeltaTime { get; private set; }
@@ -36,18 +35,14 @@ namespace GameFrame.Runtime
 
         public float WorldTime { get; private set; }
 
-        private Dictionary<Matcher, Group> groups;
+        private Dictionary<Matcher, (Matcher matcher, Group group)> groups;
 
-        private List<Group>[] groupsList;
-
-        private int sIndex;
-
+        private List<(Matcher matcher, Group group)>[] groupsByComponent;
 
         public void OnDirty(IEntity parent, int id)
         {
             State = IEntity.EntityState.IsRunning;
             Parent = parent;
-            ecsSerialId = 0;
             ID = id;
             Versions++;
         }
@@ -57,7 +52,7 @@ namespace GameFrame.Runtime
             if (initialized) throw new InvalidOperationException("World has already been initialized.");
             MaxComponentCount = maxComponentCount;
             WorldTime = 0;
-            groupsList = new List<Group>[MaxComponentCount];
+            groupsByComponent = new List<(Matcher, Group)>[MaxComponentCount];
             groups = new();
             InitializeChilds();
             SetMultiple(1);
@@ -77,41 +72,72 @@ namespace GameFrame.Runtime
         public Group GetGroup(Matcher matcher)
         {
             RequireWorld();
-            if (groups.TryGetValue(matcher, out Group group))
+            if (groups.TryGetValue(matcher, out var cached))
             {
-                Matcher.ClearMatcher(matcher);
-                return group;
+                if (!ReferenceEquals(cached.matcher, matcher)) Matcher.ClearMatcher(matcher);
+                return cached.group;
             }
 
-            group = Group.CreateGroup(this, ChildsCount, matcher);
-            foreach (var item in Children)
-            {
-                group.HandleEntitySilently(item);
-            }
+            var group = new Group(ChildsCount);
+            PopulateGroup(group, matcher);
 
-            groups.Add(matcher, group);
+            var entry = (matcher, group);
+            groups.Add(matcher, entry);
             foreach (var cid in matcher.Indices)
-            {
-                groupsList[cid] ??= new List<Group>(128);
-                groupsList[cid].Add(group);
-            }
+                (groupsByComponent[cid] ??= new()).Add(entry);
 
             return group;
         }
 
-        internal void Reactive(int comid, EffEntity entity)
+        private void PopulateGroup(Group group, Matcher matcher)
         {
-            var groupList = groupsList[comid];
-            if (groupList != null)
+            int last = ChildsCount - 1;
+            if (last < 0) return;
+            
+            int words = (last >> 6) + 1;
+            Span<ulong> matches = words <= 256 ? stackalloc ulong[words] : new ulong[words];
+            matches.Clear();
+            foreach (var layout in layouts)
             {
-                int count = groupList.Count;
-                for (int i = 0; i < count; i++)
+                if (layout.ReadyCount == 0 || !matcher.CanMatch(layout)) continue;
+                var chunks = layout.Chunks;
+                for (int i = 0; i < chunks.Count; i++)
                 {
-                    groupList[i].HandleEntity(entity);
+                    var chunk = chunks[i];
+                    ulong rows = matcher.MatchRows(chunk);
+                    while (rows != 0)
+                    {
+                        var entity = chunk.GetEntity(PopRow(ref rows));
+                        int position = last - children.PositionOf(entity.Id);
+                        matches[position >> 6] |= 1UL << (position & 63);
+                    }
+                }
+            }
+
+            for (int i = 0; i < words; i++)
+            {
+                ulong bits = matches[i];
+                while (bits != 0)
+                {
+                    int position = (i << 6) + PopRow(ref bits);
+                    group.EntitiesMap.Add(children[children.IndexList[last - position]]);
                 }
             }
         }
 
+        private void UpdateGroups(int cid, EffEntity entity)
+        {
+            var affected = groupsByComponent[cid];
+            if (affected == null) return;
+            foreach (var entry in affected) UpdateGroup(entry, entity);
+        }
+
+        private void UpdateGroup((Matcher matcher, Group group) entry, EffEntity entity)
+        {
+            var members = entry.group.EntitiesMap;
+            if (entry.matcher.Match(this, entity)) members.Add(entity);
+            else members.Remove(entity);
+        }
 
         protected virtual void OnDisposeSystems()
         {
@@ -126,16 +152,15 @@ namespace GameFrame.Runtime
             OnDisposeSystems();
             DisposeWorld();
 
-            foreach (var group in groups)
+            foreach (var (matcher, group) in groups.Values)
             {
-                Matcher.ClearMatcher(group.Key);
-                Group.RemoveGroup(group.Value);
+                group.EntitiesMap.Clear();
+                Matcher.ClearMatcher(matcher);
             }
 
             Versions++;
             State = IEntity.EntityState.IsClear;
-            ecsSerialId = 0;
-            groupsList = null;
+            groupsByComponent = null;
             groups.Clear();
             groups = null;
             DestroyComp();

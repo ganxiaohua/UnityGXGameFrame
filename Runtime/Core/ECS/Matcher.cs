@@ -91,10 +91,53 @@ namespace GameFrame.Runtime
         }
 
 
+        internal bool CanMatch(World.StorageLayout layout)
+        {
+            if (AllOfIndices != null)
+                foreach (int cid in AllOfIndices)
+                    if (!layout.Contains(cid)) return false;
+
+            // Declared columns can be absent on individual rows, including NoneOf columns.
+            if (AnyOfIndices == null) return true;
+            foreach (int cid in AnyOfIndices)
+                if (layout.Contains(cid)) return true;
+            return false;
+        }
+
+        internal ulong MatchRows(World.StorageChunk chunk)
+        {
+            ulong rows = chunk.ReadyMask;
+            if (rows == 0) return 0;
+            if (AllOfIndices != null)
+            {
+                foreach (int cid in AllOfIndices)
+                {
+                    rows &= chunk.GetMask(cid);
+                    if (rows == 0) return 0;
+                }
+            }
+            if (AnyOfIndices != null)
+            {
+                ulong any = 0;
+                foreach (int cid in AnyOfIndices) any |= chunk.GetMask(cid);
+                rows &= any;
+                if (rows == 0) return 0;
+            }
+            if (NoneOfIndices != null)
+            {
+                foreach (int cid in NoneOfIndices)
+                {
+                    rows &= ~chunk.GetMask(cid);
+                    if (rows == 0) break;
+                }
+            }
+            return rows;
+        }
+
         public void Dispose()
         {
-            NoneOfIndices = null;
             AllOfIndices = null;
+            AnyOfIndices = null;
             NoneOfIndices = null;
             Indices.Clear();
             isHashCached = false;

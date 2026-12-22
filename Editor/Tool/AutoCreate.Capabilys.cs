@@ -1,6 +1,7 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text.RegularExpressions;
 using GameFrame.Runtime;
 using UnityEditor;
 
@@ -8,90 +9,52 @@ namespace GameFrame.Editor
 {
     public partial class AutoCreate
     {
-        private static List<CapabilityBase> capabilitylist = new();
+        private static string CapabilityPath => $"{EditorString.GetPath("CompOutPutPath")}AllCapabilitys.cs";
 
         public static void AutoBindingCapabilityScript()
         {
-            if (EditorApplication.isPlaying)
-                return;
+            if (EditorApplication.isPlaying) return;
             LoadText();
-            CreateCapabiltys();
+            CreateCapabiltys(ReadCapabilityOrder());
             AssetDatabase.Refresh();
             Debugger.Log("生成完毕");
         }
 
-        //asd
-
-        private static void CreateCapabiltys()
+        // Preserve existing ties across regeneration, even when component generation clears the output directory.
+        private static Dictionary<string, int> ReadCapabilityOrder()
         {
-            var assemblys = AppDomain.CurrentDomain.GetAssemblies();
-            var number = 0;
-            var updateCount = 0;
-            var fixedUpdateCount = 0;
-            var lateUpdateCount = 0;
-            var fixedUpdateForEndEcsCount = 0;
-            sTempStr.Clear();
-            capabilitylist.Clear();
-            foreach (var assembly in assemblys)
-            {
-                foreach (var name in EditorString.GetPaths("AssemblyNames"))
-                {
-                    if (assembly.GetName().Name != name) continue;
-                    Type[] types = assembly.GetTypes();
-                    foreach (var tp in types)
-                    {
-                        if (typeof(CapabilityBase).IsAssignableFrom(tp) && tp.IsClass && tp.Name != nameof(CapabilityBase))
-                        {
-                            var instance = (CapabilityBase) assembly.CreateInstance(tp.FullName);
-                            capabilitylist.Add(instance);
-                            number++;
-                        }
-                    }
-                }
-            }
-
-            capabilitylist.Sort((x, y) => { return x.TickGroupOrder - y.TickGroupOrder; });
-            foreach (var item in capabilitylist)
-            {
-                string updateMode = GetCapabilityUpdateModeInterface(item.UpdateMode);
-                switch (item.UpdateMode)
-                {
-                    case CapabilitysUpdateMode.FixedUpdate:
-                        fixedUpdateCount++;
-                        break;
-                    case CapabilitysUpdateMode.LateUpdate:
-                        lateUpdateCount++;
-                        break;
-                    case CapabilitysUpdateMode.FixedUpdateForEndEcs:
-                        fixedUpdateForEndEcsCount++;
-                        break;
-                    default:
-                        updateCount++;
-                        break;
-                }
-
-                sTempStr.Append($"          _ =  CapabilityID<{item.GetType().FullName},{updateMode}>.TID;\n");
-            }
-
-            var str = string.Format(sTextDictionary[CreateAuto.Capability], sTempStr, number, updateCount, fixedUpdateCount,
-                lateUpdateCount, fixedUpdateForEndEcsCount);
-            File.WriteAllText($"{EditorString.GetPath("CompOutPutPath")}AllCapabilitys.cs", str);
-            sTempStr.Clear();
+            var order = new Dictionary<string, int>();
+            if (File.Exists(CapabilityPath))
+                foreach (Match m in Regex.Matches(File.ReadAllText(CapabilityPath), @"RegisterCapability<([\w.]+)>"))
+                    order[m.Groups[1].Value] = order.Count;
+            return order;
         }
 
-        private static string GetCapabilityUpdateModeInterface(CapabilitysUpdateMode updateMode)
+        private static void CreateCapabiltys(Dictionary<string, int> order)
         {
-            switch (updateMode)
+            var assemblies = new HashSet<string>(EditorString.GetPaths("AssemblyNames"));
+            var systems = new List<CapabilitySystem>();
+            foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
             {
-                case CapabilitysUpdateMode.FixedUpdate:
-                    return "IFixedUpdateSystem";
-                case CapabilitysUpdateMode.LateUpdate:
-                    return "ILateUpdateSystem";
-                case CapabilitysUpdateMode.FixedUpdateForEndEcs:
-                    return "IFixedUpdateForEndEcsSystem";
-                default:
-                    return "IUpdateSystem";
+                if (!assemblies.Contains(assembly.GetName().Name)) continue;
+                foreach (var type in assembly.GetTypes())
+                    if (!type.IsAbstract && !type.ContainsGenericParameters && typeof(CapabilitySystem).IsAssignableFrom(type))
+                        systems.Add((CapabilitySystem)Activator.CreateInstance(type));
             }
+
+            int Previous(Type type) => order.TryGetValue(type.FullName, out int index) ? index : int.MaxValue;
+            systems.Sort((left, right) =>
+            {
+                int comparison = left.TickGroupOrder.CompareTo(right.TickGroupOrder);
+                if (comparison != 0) return comparison;
+                comparison = Previous(left.GetType()).CompareTo(Previous(right.GetType()));
+                return comparison != 0 ? comparison : string.CompareOrdinal(left.GetType().FullName, right.GetType().FullName);
+            });
+
+            sTempStr.Clear();
+            foreach (var system in systems)
+                sTempStr.AppendLine($"        world.RegisterCapability<{system.GetType().FullName}>();");
+            File.WriteAllText(CapabilityPath, string.Format(sTextDictionary[CreateAuto.Capability], systems.Count, sTempStr));
         }
     }
 }
