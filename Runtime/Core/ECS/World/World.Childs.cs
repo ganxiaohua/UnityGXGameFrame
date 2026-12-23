@@ -60,15 +60,18 @@ namespace GameFrame.Runtime
             return CreateEntity(layouts[0]);
         }
 
-        public EffEntity CreateEntity<TLayout>()
+        public EffEntity CreateEntity<TLayout>() => CreateEntity<TLayout>(null);
+
+        /// <summary>Populate the owner before publishing it. Return false to cancel creation.</summary>
+        public EffEntity CreateEntity<TLayout>(Func<EffEntity, bool> initialize)
         {
             RequireWorld();
             if (!layoutsByType.TryGetValue(typeof(TLayout), out var layout))
                 throw new InvalidOperationException($"Unknown entity layout {typeof(TLayout)}.");
-            return CreateEntity(layout);
+            return CreateEntity(layout, initialize);
         }
 
-        private EffEntity CreateEntity(StorageLayout layout)
+        private EffEntity CreateEntity(StorageLayout layout, Func<EffEntity, bool> initialize = null)
         {
             if (disposing || componentDisposalDepth != 0)
                 throw new InvalidOperationException("Entities cannot be created during world or component disposal.");
@@ -83,7 +86,18 @@ namespace GameFrame.Runtime
             try
             {
                 OnEntityCreated(entity);
-                if (this is not ECCWorld && FindChunk(entity) is { } chunk) PublishEntity(entity, chunk);
+                if (initialize != null && !initialize(entity))
+                {
+                    DestroyEntity(entity);
+                    return default;
+                }
+
+                if (this is ECCWorld ecc)
+                {
+                    // Without a callback the caller still owns the two-phase creation process.
+                    if (initialize != null) ecc.FinishEntityCreation(entity);
+                }
+                else if (FindChunk(entity) is { } chunk) PublishEntity(entity, chunk);
                 return entity;
             }
             catch

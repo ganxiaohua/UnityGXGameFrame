@@ -16,7 +16,6 @@ namespace GameFrame.Runtime
             AddComp<CapabilityComponent>(child)->Init(maxCapabilityTag);
         }
 
-        /// <summary>Publish a fully populated owner to its layout's systems and cached groups once.</summary>
         public void FinishEntityCreation(EffEntity entity)
         {
             var chunk = RequireChunk(entity);
@@ -75,7 +74,6 @@ namespace GameFrame.Runtime
         {
             base.OnUpdate(elapseSeconds, realElapseSeconds);
             RunCapabilities(CapabilitysUpdateMode.Update, DeltaTime, realElapseSeconds);
-            OnUpdateSystem(DeltaTime, realElapseSeconds);
         }
 
         /// <summary>Process one batch of marked entities at the point chosen by the derived world.</summary>
@@ -83,11 +81,8 @@ namespace GameFrame.Runtime
         {
             var members = destroyGroup?.EntitiesMap;
             if (members == null || members.Count == 0) return;
-
-            // Callbacks may change the group or recycle a row while this batch is running.
             pendingDestroy.Clear();
             pendingDestroy.AddRange(members.Datas);
-            // RemoveSwapBack fills the first slot from the tail. Follow it to avoid repeated linear searches.
             pendingDestroy.Reverse(1, pendingDestroy.Count - 1);
             foreach (var entity in pendingDestroy)
                 if (HasComp<DestroyComp>(entity)) DestroyEntity(entity);
@@ -97,14 +92,12 @@ namespace GameFrame.Runtime
         {
             base.OnFixedUpdate(elapseSeconds, realElapseSeconds);
             RunCapabilities(CapabilitysUpdateMode.FixedUpdate, FixedDeltaTime, realElapseSeconds);
-            OnFixedUpdateSystem(FixedDeltaTime, realElapseSeconds);
         }
 
         public override void OnLateUpdate(float elapseSeconds, float realElapseSeconds)
         {
             base.OnLateUpdate(elapseSeconds, realElapseSeconds);
             RunCapabilities(CapabilitysUpdateMode.LateUpdate, DeltaTime, realElapseSeconds);
-            OnLateUpdateSystem(DeltaTime, realElapseSeconds);
         }
 
         protected override void OnDisposeSystems()
@@ -112,7 +105,6 @@ namespace GameFrame.Runtime
             DisposeCapabilities();
             destroyGroup = null;
             pendingDestroy.Clear();
-            DisposeSystem();
             base.OnDisposeSystems();
         }
     }

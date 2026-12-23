@@ -96,8 +96,8 @@ namespace GameFrame.Runtime
                         int row = GameFrame.Runtime.World.PopRow(ref mask);
                         var entity = chunk.GetEntity(row);
                         if (!entity.IsValid || entity.Generation > cutoff) continue;
-                        if (tags.Length != 0 && chunk.GetState<CapabilityComponent>(
-                            ComponentsID<CapabilityComponent>.TID, row).IsBlock(tags)) continue;
+                        if (tags.Length != 0 && chunk.GetState<CapabilityComponent>(ComponentsID<CapabilityComponent>.TID, row).IsBlock(tags))
+                            continue;
                         UpdateRow(chunk, row, entity, ref active, ref chunk.GetState<TState>(cid, row), delta, real);
                     }
                 }
