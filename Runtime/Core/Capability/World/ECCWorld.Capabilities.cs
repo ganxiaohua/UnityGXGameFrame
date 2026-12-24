@@ -32,7 +32,6 @@ namespace GameFrame.Runtime
 
         internal sealed override void OnLayoutsBuilt(IReadOnlyList<StorageLayout> layouts)
         {
-            // Layouts are fixed now, but even an empty layout can acquire chunks later.
             int destroyId = ComponentsID<DestroyComp>.TID;
             for (int i = 0; i < layouts.Count; i++)
             {

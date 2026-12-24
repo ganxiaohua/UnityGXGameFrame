@@ -154,7 +154,12 @@ namespace GamePlay.Runtime
 }
 ```
 
-**第二步，定义伴生组件。** 每个系统使用独立的非托管 `ICapabilityState` 类型，按 `<系统名>.Accompanying.cs` 命名文件。这里将 `MoveCapability.Accompanying.cs` 与系统放在同一目录。无需保存数据时，仍实现 `ICapabilityState`，省略实例字段并保留空的 `Dispose()`。所有组件都按列存储，每个实体占用独立的一行，空结构体每行占 1 字节。托管资源可通过句柄持有，释放时要能安全处理零值。
+**第二步，定义伴生组件。** 每个系统使用独立的非托管状态类型，按 `<系统名>.Accompanying.cs` 命名文件。这里将 `MoveCapability.Accompanying.cs` 与系统放在同一目录。
+
+- 需要保存数据时实现 `ICapabilityState`。托管资源可通过句柄持有，释放时要能安全处理零值。
+- 没有实例字段时实现 `IEmptyCapabilityState`，保留空的 `Dispose()`。初始化、更新和销毁回调使用临时的 `ref state`，跳过实体状态查找。添加实例字段时要改回 `ICapabilityState`。
+
+两种状态都按列注册和存储，每个实体占用独立的一行，空结构体每行占 1 字节。`HasComp`、`GetCompPtr` 和调试面板仍访问实际组件列。
 
 ```csharp
 using GameFrame.Runtime;
@@ -169,7 +174,7 @@ namespace GamePlay.Runtime
 }
 ```
 
-**第三步，实现 `MoveCapability.cs`。** `state` 已经是当前实体的伴生组件引用。移动请求的启用位控制激活和停用，停用后累计时间仍然保留。
+**第三步，实现 `MoveCapability.cs`。** 本例的 `state` 引用当前实体的伴生组件。移动请求的启用位控制激活和停用，停用后累计时间仍然保留。
 
 ```csharp
 using GameFrame.Runtime;

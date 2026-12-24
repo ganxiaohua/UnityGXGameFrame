@@ -6,6 +6,9 @@ namespace GameFrame.Runtime
 {
     public interface ICapabilityState : EffComponent { }
 
+    /// <summary>无实例字段的伴生状态。回调接收临时引用，组件列仍随布局保留。</summary>
+    public interface IEmptyCapabilityState : ICapabilityState { }
+
     // One instance per world. Only per-world services and immutable metadata live here.
     public abstract class CapabilitySystem : ISystem
     {
@@ -48,6 +51,8 @@ namespace GameFrame.Runtime
 
     public abstract class CapabilitySystem<TState> : CapabilitySystem where TState : unmanaged, ICapabilityState
     {
+        private static readonly bool IsEmptyState = typeof(IEmptyCapabilityState).IsAssignableFrom(typeof(TState));
+
         public sealed override int StateComponentId => ComponentsID<TState>.TID;
 
         protected virtual void OnInitialize(EffEntity entity, ref TState state) { }
@@ -59,13 +64,20 @@ namespace GameFrame.Runtime
         protected virtual void TickActive(EffEntity owner, ref TState state, float deltaTime, float realElapseSeconds) { }
 
         internal sealed override void RegisterState(ECCWorld world) => world.RegisterComp<TState>();
-        internal sealed override void InitializeEntity(EffEntity entity) => OnInitialize(entity, ref World.GetComp<TState>(entity));
+
+        internal sealed override void InitializeEntity(EffEntity entity)
+        {
+            TState empty = default;
+            ref var state = ref (IsEmptyState ? ref empty : ref World.GetComp<TState>(entity));
+            OnInitialize(entity, ref state);
+        }
 
         internal sealed override void DestroyEntity(EffEntity entity, World.StorageChunk chunk)
         {
             int row = entity.RowIndex;
             ulong bit = 1UL << row;
-            ref var state = ref chunk.GetState<TState>(StateComponentId, row);
+            TState empty = default;
+            ref var state = ref (IsEmptyState ? ref empty : ref chunk.GetState<TState>(StateComponentId, row));
             if ((chunk.Active[ID] & bit) != 0)
             {
                 chunk.Active[ID] &= ~bit;
@@ -79,6 +91,8 @@ namespace GameFrame.Runtime
             // A callback can destroy another row and immediately reuse it in the same pass.
             ulong cutoff = GameFrame.Runtime.World.LastEntityGeneration;
             int cid = StateComponentId;
+            bool isEmpty = IsEmptyState;
+            TState empty = default;
             var tags = Tags;
             foreach (var layout in layouts)
             {
@@ -98,7 +112,8 @@ namespace GameFrame.Runtime
                         if (!entity.IsValid || entity.Generation > cutoff) continue;
                         if (tags.Length != 0 && chunk.GetState<CapabilityComponent>(ComponentsID<CapabilityComponent>.TID, row).IsBlock(tags))
                             continue;
-                        UpdateRow(chunk, row, entity, ref active, ref chunk.GetState<TState>(cid, row), delta, real);
+                        ref var state = ref (isEmpty ? ref empty : ref chunk.GetState<TState>(cid, row));
+                        UpdateRow(chunk, row, entity, ref active, ref state, delta, real);
                     }
                 }
             }

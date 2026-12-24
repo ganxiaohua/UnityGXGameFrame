@@ -1,6 +1,6 @@
 namespace GameFrame.Runtime.Components
 {
-    public struct GOAPCapabilityStateComp : ICapabilityState
+    public struct GOAPCapabilityStateComp : IEmptyCapabilityState
     {
         public void Dispose() { }
     }

@@ -72,6 +72,9 @@ namespace GameFrame.Editor
                     {
                         foreach (var item in package.GetItems())
                         {
+                            if (item.type != PackageItemType.Component || string.IsNullOrEmpty(item.name))
+                                continue;
+
                             var info = FGUICodeGenSettings.Find(packageName, item.name);
                             if (info != null)
                             {

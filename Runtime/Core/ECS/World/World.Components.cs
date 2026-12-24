@@ -402,7 +402,6 @@ namespace GameFrame.Runtime
                     throw new InvalidOperationException($"Layout {Layout.Type} does not include {typeof(T)}.");
                 ref var column = ref columns[cid];
                 ulong bit = 1UL << row;
-                // Bound states are already enabled at allocation and cannot be removed.
                 if ((column.Mask & bit) != 0)
                     throw new InvalidOperationException($"Entity already has component: {typeof(T).FullName}");
                 column.Mask |= bit;
