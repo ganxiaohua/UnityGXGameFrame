@@ -146,7 +146,6 @@ namespace GameFrame.Editor
             string addParameter = "";
             string fieldName = "";
             string fieldTypeName = "";
-            bool equatable = false;
             Type fieldType = null;
             /***/
             foreach (MethodInfo method in methods)
@@ -173,10 +172,6 @@ namespace GameFrame.Editor
                         setAddEx = string.Format(sTextDictionary[CreateAuto.SetExternal], typeName, ECSComponentName, typeFullName, fileType);
                         break;
                     }
-                }
-                else if (method.Name.Contains("Equatable"))
-                {
-                    equatable = true;
                 }
             }
 
@@ -206,13 +201,7 @@ namespace GameFrame.Editor
                 // {
                 // }
 
-                string equatable1 = string.Empty;
-                if (equatable)
-                {
-                    equatable1 = "if (p->Equatable(param))";
-                }
-
-                abSet = string.Format(sTextDictionary[CreateAuto.Set], typeName, fieldTypeName, typeFullName, fieldName, ECSComponentName, equatable1);
+                abSet = string.Format(sTextDictionary[CreateAuto.Set], typeName, fieldTypeName, typeFullName, fieldName);
             }
 
             if (string.IsNullOrEmpty(addExternal))

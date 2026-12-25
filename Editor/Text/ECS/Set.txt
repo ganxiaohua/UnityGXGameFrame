@@ -3,8 +3,6 @@
     {{
         var p = world.GetCompPtr<{2}>(effEntity);
         p->{3} = param;
-        {5}
-        world.Reactive<{2}>(effEntity);
         return effEntity;
     }}
     
@@ -16,7 +14,6 @@
         {{
            p = world.AddComp<{2}>(effEntity);
         }}else{{
-           world.Reactive<{2}>(effEntity);
            p = world.GetCompPtr<{2}>(effEntity);
         }}
         p->{3} = param;

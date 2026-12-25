@@ -3,7 +3,6 @@
     {{
         var data =  world.AddComp<{2}>(effEntity);
         data->Set(param);
-         world.Reactive<{2}>(effEntity);
     }}
     
     public static void AddOrSet{0}External(this World world, EffEntity effEntity,{3} param)
@@ -17,6 +16,5 @@
         }}else{{
            p = world.GetCompPtr<{2}>(effEntity);
            p->Set(param);
-           world.Reactive<{2}>(effEntity);
         }}
     }} 
