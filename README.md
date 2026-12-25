@@ -61,7 +61,7 @@ World
 | 启用已预留的普通组件 | `AddCompNoGet<T>(entity)`，或在 `unsafe` 中用返回指针的 `AddComp<T>(entity)`。重复添加会抛出异常 |
 | 停用普通组件 | `RemoveComp<T>(entity)` 关闭启用位，释放资源并清零。再次添加从零值开始 |
 
-`GetGroup(matcher)` 首次查询时先排除不可能匹配的布局，再用各块的就绪位和组件启用位计算 `All`、`Any`、`NoneOf`。相同条件复用缓存的 `Group`，实体就绪、增删组件和销毁时会更新 `EntitiesMap`。若上图三行都已就绪，按 `MoveRequestComp` 查询的结果只包含第 0、2 行。
+`GetGroup(matcher)` 首次查询时先排除不可能匹配的布局，再用各块的就绪位和组件启用位计算 `All`、`Any`、`NoneOf`。相同条件返回同一个 `IndexHashSet<EffEntity>`。世界在实体就绪、增删组件和销毁时自动更新集合，调用方只需读取。若上图三行都已就绪，按 `MoveRequestComp` 查询的结果只包含第 0、2 行。
 
 组件访问在主线程进行。移除组件、销毁实体或释放世界后，旧的 `ref` 和指针失效。行号可能复用，应通过 `world.IsAlive(entity)` 判断原实体是否仍然存活。
 
@@ -271,13 +271,13 @@ var moving = world.GetGroup(Matcher.SetAll(ComponentsID<MoveRequestComp>.TID));
 world.AddCompNoGet<MoveRequestComp>(entity);
 world.GetComp<MoveRequestComp>(entity).Speed = 4f;
 world.OnUpdate(0.5f, 0.5f);
-UnityEngine.Debug.Assert(moving.EntitiesMap.Count == 1);
+UnityEngine.Debug.Assert(moving.Count == 1);
 UnityEngine.Debug.Assert(world.GetComp<PositionComp>(entity).X == 12f);
 UnityEngine.Debug.Assert(world.GetComp<MoveCapabilityStateComp>(entity).MovingSeconds == 0.5f);
 
 world.RemoveComp<MoveRequestComp>(entity);
 world.OnUpdate(0.5f, 0.5f);
-UnityEngine.Debug.Assert(moving.EntitiesMap.Count == 0);
+UnityEngine.Debug.Assert(moving.Count == 0);
 UnityEngine.Debug.Assert(world.GetComp<PositionComp>(entity).X == 12f);
 UnityEngine.Debug.Assert(!world.IsCapabilityActive<MoveCapability>(entity));
 

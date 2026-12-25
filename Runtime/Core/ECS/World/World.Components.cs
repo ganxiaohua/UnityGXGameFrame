@@ -23,6 +23,14 @@ namespace GameFrame.Runtime
             return bitPositions[unchecked(low * 0x03f79d71b4cb0a89UL) >> 58];
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int PopLastRow(ref ulong mask)
+        {
+            int row = 63 - new BitField64(mask).CountLeadingZeros();
+            mask &= ~(1UL << row);
+            return row;
+        }
+
         private struct DefaultLayout { }
 
         private ComponentInfo[] componentInfo;
@@ -107,7 +115,8 @@ namespace GameFrame.Runtime
             RequireLayoutSetup();
             if (layouts.Count == 0)
             {
-                DefineLayout<DefaultLayout>(children.AllCount, Math.Min(EffEntity.MaxChunkCapacity, children.AllCount));
+                int capacity = entityNames.Length;
+                DefineLayout<DefaultLayout>(capacity, Math.Min(EffEntity.MaxChunkCapacity, capacity));
                 for (int cid = 0; cid < componentInfo.Length; cid++)
                     if (componentInfo[cid].Alignment != 0 && !componentInfo[cid].CapabilityState)
                         layouts[0].Include(cid);

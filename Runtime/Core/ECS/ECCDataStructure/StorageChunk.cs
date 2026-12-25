@@ -19,11 +19,11 @@ namespace GameFrame.Runtime
         private ulong destroyingRows;
 
         internal readonly bool Full => freeRows == 0;
+        internal readonly ulong AllocatedMask => Rows.CapacityMask & ~freeRows;
 
         internal StorageChunk(StorageLayout layout) : this()
         {
             LayoutIndex = layout.LayoutIndex;
-            freeRows = ulong.MaxValue >> (64 - layout.ChunkCapacity);
             activeMaskCount = layout.ActiveMaskCount;
 #if !Tracked
             data = (byte*)UnsafeUtility.Malloc(layout.ChunkBytes, layout.Alignment, Allocator.Persistent);
@@ -32,6 +32,7 @@ namespace GameFrame.Runtime
 #endif
             UnsafeUtility.MemClear(data, layout.ChunkBytes);
             Rows = new ChunkRows(layout, data);
+            freeRows = Rows.CapacityMask;
             active = (ulong*)(data + layout.ActiveOffset);
         }
 

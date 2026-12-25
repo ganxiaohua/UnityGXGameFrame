@@ -6,7 +6,7 @@ namespace GameFrame.Runtime
     public abstract unsafe partial class ECCWorld : World
     {
         private int maxCapabilityTag;
-        private Group destroyGroup;
+        private IndexHashSet<EffEntity> destroyGroup;
         private readonly List<EffEntity> pendingDestroy = new();
 
         protected void InitCapabilitys(int maxTag) => maxCapabilityTag = maxTag;
@@ -85,10 +85,9 @@ namespace GameFrame.Runtime
         /// <summary>Process one batch of marked entities at the point chosen by the derived world.</summary>
         protected void DestroyPendingEntities()
         {
-            var members = destroyGroup?.EntitiesMap;
-            if (members == null || members.Count == 0) return;
+            if (destroyGroup == null || destroyGroup.Count == 0) return;
             pendingDestroy.Clear();
-            pendingDestroy.AddRange(members.Datas);
+            pendingDestroy.AddRange(destroyGroup.Datas);
             pendingDestroy.Reverse(1, pendingDestroy.Count - 1);
             foreach (var entity in pendingDestroy)
                 if (HasComp<DestroyComp>(entity)) DestroyEntity(entity);

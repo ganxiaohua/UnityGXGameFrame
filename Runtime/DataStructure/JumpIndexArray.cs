@@ -23,8 +23,6 @@ namespace GameFrame.Runtime
 
         public int Count => IndexList.Count;
 
-        internal int PositionOf(int index) => indexPositions[index];
-
         public int AllCount => Items.Length;
 
         public bool isInit => IndexList != null;

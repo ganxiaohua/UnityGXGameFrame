@@ -35,9 +35,9 @@ namespace GameFrame.Runtime
 
         public float WorldTime { get; private set; }
 
-        private Dictionary<Matcher, (Matcher matcher, Group group)> groups;
+        private Dictionary<Matcher, (Matcher matcher, IndexHashSet<EffEntity> group)> groups;
 
-        private List<(Matcher matcher, Group group)>[] groupsByComponent;
+        private List<(Matcher matcher, IndexHashSet<EffEntity> group)>[] groupsByComponent;
 
         public void OnDirty(IEntity parent, int id)
         {
@@ -52,7 +52,7 @@ namespace GameFrame.Runtime
             if (initialized) throw new InvalidOperationException("World has already been initialized.");
             MaxComponentCount = maxComponentCount;
             WorldTime = 0;
-            groupsByComponent = new List<(Matcher, Group)>[MaxComponentCount];
+            groupsByComponent = new List<(Matcher, IndexHashSet<EffEntity>)>[MaxComponentCount];
             groups = new();
             InitializeChilds();
             SetMultiple(1);
@@ -69,7 +69,8 @@ namespace GameFrame.Runtime
             Multiple = mul;
         }
 
-        public Group GetGroup(Matcher matcher)
+        /// <summary>返回由世界维护的实时查询结果。调用方只读，同一条件复用同一集合。</summary>
+        public IndexHashSet<EffEntity> GetGroup(Matcher matcher)
         {
             RequireWorld();
             if (groups.TryGetValue(matcher, out var cached))
@@ -78,7 +79,7 @@ namespace GameFrame.Runtime
                 return cached.group;
             }
 
-            var group = new Group(ChildsCount);
+            var group = new IndexHashSet<EffEntity>(ChildsCount);
             PopulateGroup(group, matcher);
 
             var entry = (matcher, group);
@@ -89,37 +90,19 @@ namespace GameFrame.Runtime
             return group;
         }
 
-        private void PopulateGroup(Group group, Matcher matcher)
+        private void PopulateGroup(IndexHashSet<EffEntity> group, Matcher matcher)
         {
-            int last = ChildsCount - 1;
-            if (last < 0) return;
-            
-            int words = (last >> 6) + 1;
-            Span<ulong> matches = words <= 256 ? stackalloc ulong[words] : new ulong[words];
-            matches.Clear();
-            foreach (var layout in layouts)
+            // 首次建组与 Children 按相同的布局、块、行倒序遍历，只收录已发布的匹配行。
+            for (int layoutIndex = layouts.Count - 1; layoutIndex >= 0; layoutIndex--)
             {
+                var layout = layouts[layoutIndex];
                 if (layout.ReadyCount == 0 || !matcher.CanMatch(layout)) continue;
-                for (int i = 0; i < layout.ChunkCount; i++)
+                for (int i = layout.ChunkCount - 1; i >= 0; i--)
                 {
                     ref var chunk = ref GetChunk(layout.ChunkIndexAt(i));
                     ulong rows = matcher.MatchRows(in chunk);
                     while (rows != 0)
-                    {
-                        var entity = chunk.Rows.GetEntity(PopRow(ref rows));
-                        int position = last - children.PositionOf(entity.Id);
-                        matches[position >> 6] |= 1UL << (position & 63);
-                    }
-                }
-            }
-
-            for (int i = 0; i < words; i++)
-            {
-                ulong bits = matches[i];
-                while (bits != 0)
-                {
-                    int position = (i << 6) + PopRow(ref bits);
-                    group.EntitiesMap.Add(children[children.IndexList[last - position]]);
+                        group.Add(chunk.Rows.GetEntity(PopLastRow(ref rows)));
                 }
             }
         }
@@ -131,11 +114,10 @@ namespace GameFrame.Runtime
             foreach (var entry in affected) UpdateGroup(entry, entity);
         }
 
-        private void UpdateGroup((Matcher matcher, Group group) entry, EffEntity entity)
+        private void UpdateGroup((Matcher matcher, IndexHashSet<EffEntity> group) entry, EffEntity entity)
         {
-            var members = entry.group.EntitiesMap;
-            if (entry.matcher.Match(this, entity)) members.Add(entity);
-            else members.Remove(entity);
+            if (entry.matcher.Match(this, entity)) entry.group.Add(entity);
+            else entry.group.Remove(entity);
         }
 
         protected virtual void OnDisposeSystems()
@@ -181,7 +163,7 @@ namespace GameFrame.Runtime
 
             foreach (var (matcher, group) in groups.Values)
             {
-                group.EntitiesMap.Clear();
+                group.Clear();
                 Matcher.ClearMatcher(matcher);
             }
 

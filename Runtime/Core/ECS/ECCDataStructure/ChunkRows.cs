@@ -12,6 +12,8 @@ namespace GameFrame.Runtime
         private readonly int capacity;
         private readonly int idLimit;
 
+        internal ulong CapacityMask => ulong.MaxValue >> (64 - capacity);
+
         internal ChunkRows(StorageLayout layout, byte* data)
         {
             entities = (EffEntity*)(data + layout.EntitiesOffset);

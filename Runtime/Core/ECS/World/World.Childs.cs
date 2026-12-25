@@ -6,7 +6,7 @@ namespace GameFrame.Runtime
 {
     public partial class World
     {
-        private JumpIndexArray<EffEntity> children;
+        private int nextId;
         private string[] entityNames;
         private readonly Stack<int> freeIds = new();
         private int componentDisposalDepth;
@@ -15,20 +15,14 @@ namespace GameFrame.Runtime
         // Shared across worlds; retained when entering Play Mode without domain reload.
         private static ulong nextEntityGeneration;
         internal static ulong LastEntityGeneration => nextEntityGeneration;
-        public EntityEnumerable Children => new EntityEnumerable(children);
-        public EntityEnumerable Entities => Children;
-        public int ChildsCount => children.Count;
 
-        public readonly struct EntityEnumerable
-        {
-            private readonly JumpIndexArray<EffEntity> items;
-            internal EntityEnumerable(JumpIndexArray<EffEntity> items) { this.items = items; }
-            public JumpIndexArray<EffEntity>.Enumerator GetEnumerator() => items.GetEnumerator();
-        }
+        /// <summary>按布局、块、行倒序遍历存活实体，包含尚未发布的实体。</summary>
+        public EntityEnumerable Children => new EntityEnumerable(this);
+        public EntityEnumerable Entities => Children;
+        public int ChildsCount => nextId - freeIds.Count;
 
         private void InitializeChilds()
         {
-            children = new JumpIndexArray<EffEntity>();
             entityNames = Array.Empty<string>();
             disposing = false;
             initialized = true;
@@ -37,7 +31,7 @@ namespace GameFrame.Runtime
         public void EstimateChildsCount(int count)
         {
             RequireWorld();
-            if (children.isInit) throw new InvalidOperationException("Entity storage has already been initialized.");
+            if (entityNames.Length != 0) throw new InvalidOperationException("Entity storage has already been initialized.");
             EnsureEntityCapacity(Math.Max(1, count));
             InitComponents();
         }
@@ -46,8 +40,6 @@ namespace GameFrame.Runtime
         {
             if (count <= entityNames.Length) return;
             count = Math.Max(count, entityNames.Length * 2);
-            if (children.isInit) children.EnsureCapacity(count);
-            else children.Init(count);
             Array.Resize(ref entityNames, count);
         }
 
@@ -76,13 +68,12 @@ namespace GameFrame.Runtime
             if (disposing || componentDisposalDepth != 0)
                 throw new InvalidOperationException("Entities cannot be created during world or component disposal.");
             if (!layoutsBuilt) throw new InvalidOperationException("Call BuildLayouts before creating entities.");
-            // With no holes left, live IDs span [0, Count).
             bool recycled = freeIds.TryPeek(out int id);
-            if (!recycled) id = children.Count;
+            if (!recycled) id = nextId;
             EnsureEntityCapacity(id + 1);
             var entity = layout.Allocate(id, checked(++nextEntityGeneration));
             if (recycled) freeIds.Pop();
-            children.Set(id, entity);
+            else nextId++;
             using var callbacks = new ChunkCallbackScope(this);
             try
             {
@@ -147,13 +138,12 @@ namespace GameFrame.Runtime
             var layout = GetLayout(chunk.LayoutIndex);
             if (chunk.IsReady(row)) layout.ReadyCount--;
             chunk.Invalidate(row);
-            foreach (var entry in groups.Values) entry.group.EntitiesMap.Remove(entity);
+            foreach (var entry in groups.Values) entry.group.Remove(entity);
             var ids = layout.ComponentIds;
             for (int i = ids.Count - 1; i >= 0; i--)
                 if (chunk.Rows.Has(ids[i], row)) ReleaseEntityComp(ref chunk, row, ids[i]);
             layout.Release(index, row);
             entityNames[entity.Id] = null;
-            children.Remove(entity.Id);
             freeIds.Push(entity.Id);
             return true;
         }
@@ -176,14 +166,9 @@ namespace GameFrame.Runtime
 
         private void DisposeChilds()
         {
-            if (children.isInit)
-            {
-                // A destruction callback can also destroy another child.
-                for (int i = children.Count - 1; i >= 0; i--)
-                    if (i < children.Count) DestroyEntity(children[children.IndexList[i]]);
-                children.Dispose();
-            }
+            foreach (var entity in Children) DestroyEntity(entity);
             freeIds.Clear();
+            nextId = 0;
             entityNames = Array.Empty<string>();
         }
     }
