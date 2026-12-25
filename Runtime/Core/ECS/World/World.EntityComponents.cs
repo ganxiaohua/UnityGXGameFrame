@@ -9,36 +9,41 @@ namespace GameFrame.Runtime
 
         public bool HasComp(EffEntity entity, int cid)
         {
-            var chunk = FindChunk(entity);
-            return chunk != null && chunk.Has(cid, entity.RowIndex);
+            int index = FindChunkIndex(entity);
+            return index >= 0 && GetChunk(index).Rows.Has(cid, entity.RowIndex);
         }
 
         public bool SupportsComponent<T>(EffEntity entity) where T : unmanaged, EffComponent =>
             SupportsComponent(entity, ComponentsID<T>.TID);
 
-        public bool SupportsComponent(EffEntity entity, int cid) =>
-            FindChunk(entity)?.Layout.Contains(cid) == true;
+        public bool SupportsComponent(EffEntity entity, int cid)
+        {
+            int index = FindChunkIndex(entity);
+            return index >= 0 && GetLayout(GetChunk(index).LayoutIndex).Contains(cid);
+        }
 
         public bool HasComps(EffEntity entity, int[] cids)
         {
-            var chunk = FindChunk(entity);
-            if (chunk == null) return false;
-            foreach (int cid in cids) if (!chunk.Has(cid, entity.RowIndex)) return false;
+            int index = FindChunkIndex(entity);
+            if (index < 0) return false;
+            ref var chunk = ref GetChunk(index);
+            foreach (int cid in cids) if (!chunk.Rows.Has(cid, entity.RowIndex)) return false;
             return true;
         }
 
         public bool HasAnyComp(EffEntity entity, int[] cids)
         {
-            var chunk = FindChunk(entity);
-            if (chunk == null) return false;
-            foreach (int cid in cids) if (chunk.Has(cid, entity.RowIndex)) return true;
+            int index = FindChunkIndex(entity);
+            if (index < 0) return false;
+            ref var chunk = ref GetChunk(index);
+            foreach (int cid in cids) if (chunk.Rows.Has(cid, entity.RowIndex)) return true;
             return false;
         }
 
         public bool TryGetComp<T>(EffEntity entity, out T value) where T : unmanaged, EffComponent
         {
-            var chunk = FindChunk(entity);
-            T* ptr = chunk == null ? null : chunk.Find<T>(entity.RowIndex);
+            int index = FindChunkIndex(entity);
+            T* ptr = index < 0 ? null : GetChunk(index).Rows.Find<T>(entity.RowIndex);
             value = ptr == null ? default : *ptr;
             return ptr != null;
         }
@@ -49,7 +54,7 @@ namespace GameFrame.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public T* GetCompPtr<T>(EffEntity entity) where T : unmanaged, EffComponent
         {
-            T* ptr = RequireChunk(entity).Find<T>(entity.RowIndex);
+            T* ptr = RequireChunk(entity).Rows.Find<T>(entity.RowIndex);
             if (ptr == null) throw MissingComponent(entity, typeof(T));
             return ptr;
         }
@@ -63,16 +68,18 @@ namespace GameFrame.Runtime
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public T* AddComp<T>(EffEntity entity) where T : unmanaged, EffComponent =>
-            AddComp<T>(RequireChunk(entity), entity);
+            AddComp<T>(ref RequireChunk(entity), entity);
 
         // World 和同步能力回调各自校验实体，在这里共用组件生命周期与分组维护。
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal T* AddComp<T>(StorageChunk chunk, EffEntity entity) where T : unmanaged, EffComponent
+        internal T* AddComp<T>(ref StorageChunk chunk, EffEntity entity) where T : unmanaged, EffComponent
         {
             int cid = ComponentsID<T>.TID;
             if (componentDisposalDepth != 0)
                 throw new InvalidOperationException("Components cannot be added from a component's Dispose callback.");
-            T* ptr = chunk.Add<T>(entity.RowIndex, cid);
+            T* ptr = chunk.Rows.Add<T>(entity.RowIndex, cid);
+            if (ptr == null)
+                throw new InvalidOperationException($"Layout {GetLayout(chunk.LayoutIndex).Type} does not include {typeof(T)}.");
             if (chunk.IsReady(entity.RowIndex)) UpdateGroups(cid, entity);
             return ptr;
         }
@@ -81,17 +88,17 @@ namespace GameFrame.Runtime
 
         public bool RemoveComp(EffEntity entity, int cid)
         {
-            var chunk = FindChunk(entity);
-            return chunk != null && RemoveComp(chunk, entity, cid);
+            int index = FindChunkIndex(entity);
+            return index >= 0 && RemoveComp(ref GetChunk(index), entity, cid);
         }
 
-        internal bool RemoveComp(StorageChunk chunk, EffEntity entity, int cid)
+        internal bool RemoveComp(ref StorageChunk chunk, EffEntity entity, int cid)
         {
-            if (!chunk.Has(cid, entity.RowIndex)) return false;
+            if (!chunk.Rows.Has(cid, entity.RowIndex)) return false;
             if (componentInfo[cid].CapabilityState || (this is ECCWorld && cid == ComponentsID<CapabilityComponent>.TID))
                 throw new InvalidOperationException("Capability state is fixed by the layout.");
-            ReleaseEntityComp(chunk, entity.RowIndex, cid);
-            if (chunk.IsReady(entity.RowIndex) && chunk.OwnsRow(entity)) UpdateGroups(cid, entity);
+            ReleaseEntityComp(ref chunk, entity.RowIndex, cid);
+            if (chunk.IsReady(entity.RowIndex) && chunk.Rows.OwnsRow(entity)) UpdateGroups(cid, entity);
             return true;
         }
 
@@ -99,17 +106,17 @@ namespace GameFrame.Runtime
 
         public void Reactive(EffEntity entity, int cid) => Reactive(RequireChunk(entity), entity, cid);
 
-        internal void Reactive(StorageChunk chunk, EffEntity entity, int cid)
+        internal void Reactive(in StorageChunk chunk, EffEntity entity, int cid)
         {
-            if (!chunk.Has(cid, entity.RowIndex)) throw new InvalidOperationException($"Entity {entity} does not have component {cid}.");
+            if (!chunk.Rows.Has(cid, entity.RowIndex)) throw new InvalidOperationException($"Entity {entity} does not have component {cid}.");
             if (chunk.IsReady(entity.RowIndex)) UpdateGroups(cid, entity);
         }
 
-        private void ReleaseEntityComp(StorageChunk chunk, int row, int cid)
+        private void ReleaseEntityComp(ref StorageChunk chunk, int row, int cid)
         {
             // Clear membership first so recursive disposal cannot release the same component twice.
             int size = componentInfo[cid].Stride;
-            var ptr = chunk.Remove(row, cid, size);
+            var ptr = chunk.Rows.Remove(row, cid, size);
             componentDisposalDepth++;
             try { ComponentDisposeAction.ComponentDisposeActions[cid](ptr); }
             finally

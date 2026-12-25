@@ -91,7 +91,7 @@ namespace GameFrame.Runtime
         }
 
 
-        internal bool CanMatch(World.StorageLayout layout)
+        internal bool CanMatch(StorageLayout layout)
         {
             if (AllOfIndices != null)
                 foreach (int cid in AllOfIndices)
@@ -104,7 +104,7 @@ namespace GameFrame.Runtime
             return false;
         }
 
-        internal ulong MatchRows(World.StorageChunk chunk)
+        internal ulong MatchRows(in StorageChunk chunk)
         {
             ulong rows = chunk.ReadyMask;
             if (rows == 0) return 0;
@@ -112,14 +112,14 @@ namespace GameFrame.Runtime
             {
                 foreach (int cid in AllOfIndices)
                 {
-                    rows &= chunk.GetMask(cid);
+                    rows &= chunk.Rows.GetMask(cid);
                     if (rows == 0) return 0;
                 }
             }
             if (AnyOfIndices != null)
             {
                 ulong any = 0;
-                foreach (int cid in AnyOfIndices) any |= chunk.GetMask(cid);
+                foreach (int cid in AnyOfIndices) any |= chunk.Rows.GetMask(cid);
                 rows &= any;
                 if (rows == 0) return 0;
             }
@@ -127,7 +127,7 @@ namespace GameFrame.Runtime
             {
                 foreach (int cid in NoneOfIndices)
                 {
-                    rows &= ~chunk.GetMask(cid);
+                    rows &= ~chunk.Rows.GetMask(cid);
                     if (rows == 0) break;
                 }
             }

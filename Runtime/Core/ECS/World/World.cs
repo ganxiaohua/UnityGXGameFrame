@@ -100,14 +100,13 @@ namespace GameFrame.Runtime
             foreach (var layout in layouts)
             {
                 if (layout.ReadyCount == 0 || !matcher.CanMatch(layout)) continue;
-                var chunks = layout.Chunks;
-                for (int i = 0; i < chunks.Count; i++)
+                for (int i = 0; i < layout.ChunkCount; i++)
                 {
-                    var chunk = chunks[i];
-                    ulong rows = matcher.MatchRows(chunk);
+                    ref var chunk = ref GetChunk(layout.ChunkIndexAt(i));
+                    ulong rows = matcher.MatchRows(in chunk);
                     while (rows != 0)
                     {
-                        var entity = chunk.GetEntity(PopRow(ref rows));
+                        var entity = chunk.Rows.GetEntity(PopRow(ref rows));
                         int position = last - children.PositionOf(entity.Id);
                         matches[position >> 6] |= 1UL << (position & 63);
                     }

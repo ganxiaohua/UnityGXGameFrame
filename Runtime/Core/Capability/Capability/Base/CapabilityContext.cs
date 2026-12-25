@@ -7,27 +7,32 @@ namespace GameFrame.Runtime
     /// </summary>
     public readonly ref struct CapabilityContext
     {
-        internal readonly World.StorageChunk Chunk;
+        private readonly World world;
         private readonly EffEntity owner;
+        private readonly ChunkRows rows;
 
         public EffEntity Owner => owner;
 
-        internal CapabilityContext(World.StorageChunk chunk, EffEntity owner)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal CapabilityContext(World world, in EffEntity owner, in ChunkRows rows)
         {
-            Chunk = chunk;
+            this.world = world;
             this.owner = owner;
+            this.rows = rows;
         }
 
-        // 创建时已知所属块和行。回调可销毁实体并立即复用该行，必须用原来的代次校验。
+        // 组件读写复用稳定的行、列数组。需要修改块元数据时再按索引获取当前引用。
+        internal ref StorageChunk Chunk => ref world.GetChunk(owner.ChunkIndex);
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private bool IsCurrent(int row) => Chunk != null && Chunk.GenerationAt(row) == owner.Generation;
+        internal bool IsCurrent(int row) => world != null && rows.GenerationAt(row) == owner.Generation;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public unsafe ref T GetComp<T>() where T : unmanaged, EffComponent
         {
             int row = owner.RowIndex;
             if (!IsCurrent(row)) throw World.MissingEntity(owner);
-            T* ptr = Chunk.Find<T>(row);
+            T* ptr = rows.Find<T>(row);
             if (ptr == null) throw World.MissingComponent(owner, typeof(T));
             return ref *ptr;
         }
@@ -36,14 +41,14 @@ namespace GameFrame.Runtime
         public bool HasComp<T>() where T : unmanaged, EffComponent
         {
             int row = owner.RowIndex;
-            return IsCurrent(row) && Chunk.Has(ComponentsID<T>.TID, row);
+            return IsCurrent(row) && rows.Has(ComponentsID<T>.TID, row);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public unsafe bool TryGetComp<T>(out T value) where T : unmanaged, EffComponent
         {
             int row = owner.RowIndex;
-            T* ptr = IsCurrent(row) ? Chunk.Find<T>(row) : null;
+            T* ptr = IsCurrent(row) ? rows.Find<T>(row) : null;
             value = ptr == null ? default : *ptr;
             return ptr != null;
         }
@@ -57,7 +62,7 @@ namespace GameFrame.Runtime
         public unsafe ref T AddComp<T>() where T : unmanaged, EffComponent
         {
             if (!IsCurrent(owner.RowIndex)) throw World.MissingEntity(owner);
-            return ref *Chunk.Layout.OwnerWorld.AddComp<T>(Chunk, owner);
+            return ref *world.AddComp<T>(ref Chunk, owner);
         }
 
         /// <summary>已存在时直接返回引用，只有缺失时才添加并更新分组。</summary>
@@ -66,8 +71,8 @@ namespace GameFrame.Runtime
         {
             int row = owner.RowIndex;
             if (!IsCurrent(row)) throw World.MissingEntity(owner);
-            T* ptr = Chunk.Find<T>(row);
-            if (ptr == null) ptr = Chunk.Layout.OwnerWorld.AddComp<T>(Chunk, owner);
+            T* ptr = rows.Find<T>(row);
+            if (ptr == null) ptr = world.AddComp<T>(ref Chunk, owner);
             return ref *ptr;
         }
 
@@ -77,13 +82,13 @@ namespace GameFrame.Runtime
 
         /// <summary>移除并释放组件。实体失效或组件不存在时返回 false。</summary>
         public bool RemoveComp<T>() where T : unmanaged, EffComponent =>
-            IsCurrent(owner.RowIndex) && Chunk.Layout.OwnerWorld.RemoveComp(Chunk, owner, ComponentsID<T>.TID);
+            IsCurrent(owner.RowIndex) && world.RemoveComp(ref Chunk, owner, ComponentsID<T>.TID);
 
         /// <summary>按当前组件状态重新匹配该实体的相关分组。</summary>
         public void Reactive<T>() where T : unmanaged, EffComponent
         {
             if (!IsCurrent(owner.RowIndex)) throw World.MissingEntity(owner);
-            Chunk.Layout.OwnerWorld.Reactive(Chunk, owner, ComponentsID<T>.TID);
+            world.Reactive(in Chunk, owner, ComponentsID<T>.TID);
         }
     }
 }

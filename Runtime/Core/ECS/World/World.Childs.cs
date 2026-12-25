@@ -97,7 +97,7 @@ namespace GameFrame.Runtime
                     // Without a callback the caller still owns the two-phase creation process.
                     if (initialize != null) ecc.FinishEntityCreation(entity);
                 }
-                else if (FindChunk(entity) is { } chunk) PublishEntity(entity, chunk);
+                else if (IsAlive(entity)) PublishEntity(entity);
                 return entity;
             }
             catch
@@ -107,9 +107,11 @@ namespace GameFrame.Runtime
             }
         }
 
-        internal void PublishEntity(EffEntity entity, StorageChunk chunk)
+        internal void PublishEntity(EffEntity entity)
         {
+            ref var chunk = ref GetChunk(entity.ChunkIndex);
             chunk.Publish(entity.RowIndex);
+            GetLayout(chunk.LayoutIndex).ReadyCount++;
             if (groups.Count != 0)
                 foreach (var entry in groups.Values) UpdateGroup(entry, entity);
         }
@@ -118,24 +120,30 @@ namespace GameFrame.Runtime
         protected virtual void OnEntityDestroying(EffEntity entity) { }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public bool IsAlive(EffEntity entity) => FindChunk(entity) != null;
+        public bool IsAlive(EffEntity entity) => FindChunkIndex(entity) >= 0;
 
         public bool DestroyEntity(EffEntity entity)
         {
-            var chunk = FindChunk(entity);
+            int index = FindChunkIndex(entity);
+            if (index < 0) return false;
+            ref var chunk = ref GetChunk(index);
             int row = entity.RowIndex;
-            if (chunk == null || chunk.IsDestroying(row)) return false;
+            if (chunk.IsDestroying(row)) return false;
             if ((chunk.InitializingMask & (1UL << row)) != 0)
                 throw new InvalidOperationException("Cannot destroy an entity inside its own initialization callback.");
             chunk.BeginDestroy(row);
             // Capability callbacks must still be able to read/remove Owner components.
             OnEntityDestroying(entity);
+            // 销毁回调可创建其他实体，导致全局块数组扩容。
+            chunk = ref GetChunk(index);
+            var layout = GetLayout(chunk.LayoutIndex);
+            if (chunk.IsReady(row)) layout.ReadyCount--;
             chunk.Invalidate(row);
             foreach (var entry in groups.Values) entry.group.EntitiesMap.Remove(entity);
-            var ids = chunk.Layout.ComponentIds;
+            var ids = layout.ComponentIds;
             for (int i = ids.Count - 1; i >= 0; i--)
-                if (chunk.Has(ids[i], row)) ReleaseEntityComp(chunk, row, ids[i]);
-            chunk.Layout.Release(chunk, row);
+                if (chunk.Rows.Has(ids[i], row)) ReleaseEntityComp(ref chunk, row, ids[i]);
+            layout.Release(index, row);
             entityNames[entity.Id] = null;
             children.Remove(entity.Id);
             freeIds.Push(entity.Id);
@@ -148,10 +156,11 @@ namespace GameFrame.Runtime
         /// <summary>Enabled components in layout declaration order.</summary>
         public IReadOnlyList<int> GetComponentIds(EffEntity entity)
         {
-            var chunk = RequireChunk(entity);
-            var ids = new List<int>(chunk.Layout.ColumnCount);
-            foreach (int cid in chunk.Layout.ComponentIds)
-                if (chunk.Has(cid, entity.RowIndex)) ids.Add(cid);
+            ref var chunk = ref RequireChunk(entity);
+            var layout = GetLayout(chunk.LayoutIndex);
+            var ids = new List<int>(layout.ColumnCount);
+            foreach (int cid in layout.ComponentIds)
+                if (chunk.Rows.Has(cid, entity.RowIndex)) ids.Add(cid);
             return ids;
         }
 

@@ -9,7 +9,7 @@ namespace GameFrame.Runtime
             long totalIndex = 0;
             foreach (var layout in layouts)
             {
-                int count = layout.Chunks.Count;
+                int count = layout.ChunkCount;
                 long bytes = count * layout.ChunkBytes;
                 int expansions = count - layout.InitialChunkCount;
                 long indexBytes = sizeof(ComponentColumn) * (long)layout.IdLimit * count;

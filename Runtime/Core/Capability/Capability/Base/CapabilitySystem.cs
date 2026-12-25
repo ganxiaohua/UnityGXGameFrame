@@ -12,7 +12,7 @@ namespace GameFrame.Runtime
     // One instance per world. Only per-world services and immutable metadata live here.
     public abstract class CapabilitySystem : ISystem
     {
-        private protected readonly List<World.StorageLayout> layouts = new();
+        private protected readonly List<StorageLayout> layouts = new();
         protected ECCWorld World { get; private set; }
         public int ID { get; private set; }
         public abstract int StateComponentId { get; }
@@ -35,7 +35,7 @@ namespace GameFrame.Runtime
             ID = id;
         }
 
-        internal void AddLayout(World.StorageLayout layout) => layouts.Add(layout);
+        internal void AddLayout(StorageLayout layout) => layouts.Add(layout);
 
         internal abstract void RegisterState(ECCWorld world);
         internal abstract void InitializeEntity(in CapabilityContext context);
@@ -74,11 +74,11 @@ namespace GameFrame.Runtime
 
         internal sealed override void DestroyEntity(in CapabilityContext context)
         {
-            var chunk = context.Chunk;
+            ref var chunk = ref context.Chunk;
             int row = context.Owner.RowIndex;
             ulong bit = 1UL << row;
             TState empty = default;
-            ref var state = ref (IsEmptyState ? ref empty : ref chunk.GetState<TState>(StateComponentId, row));
+            ref var state = ref (IsEmptyState ? ref empty : ref chunk.Rows.GetState<TState>(StateComponentId, row));
             if ((chunk.Active[ID] & bit) != 0)
             {
                 chunk.Active[ID] &= ~bit;
@@ -95,52 +95,54 @@ namespace GameFrame.Runtime
             bool isEmpty = IsEmptyState;
             TState empty = default;
             var tags = Tags;
+            var world = World;
             foreach (var layout in layouts)
             {
                 if (layout.ReadyCount == 0) continue;
-                var chunks = layout.Chunks;
-                int count = chunks.Count;
+                int count = layout.ChunkCount;
                 for (int i = 0; i < count; i++)
                 {
-                    var chunk = chunks[i];
+                    ref var chunk = ref world.GetChunk(layout.ChunkIndexAt(i));
                     ulong mask = chunk.ReadyMask;
                     if (mask == 0) continue;
+                    // 跨行回调只保留独立数组的引用和本轮掩码，不能继续访问可能已经搬迁的 chunk。
+                    var rows = chunk.Rows;
                     ref var active = ref chunk.Active[ID];
                     while (mask != 0)
                     {
                         int row = GameFrame.Runtime.World.PopRow(ref mask);
-                        var entity = chunk.GetEntity(row);
+                        ref readonly var entity = ref rows.GetEntity(row);
                         if (!entity.IsValid || entity.Generation > cutoff) continue;
-                        if (tags.Length != 0 && chunk.GetState<CapabilityComponent>(ComponentsID<CapabilityComponent>.TID, row).IsBlock(tags))
+                        if (tags.Length != 0 && rows.GetState<CapabilityComponent>(ComponentsID<CapabilityComponent>.TID, row).IsBlock(tags))
                             continue;
-                        ref var state = ref (isEmpty ? ref empty : ref chunk.GetState<TState>(cid, row));
-                        UpdateRow(chunk, row, entity, ref active, ref state, delta, real);
+                        ref var state = ref (isEmpty ? ref empty : ref rows.GetState<TState>(cid, row));
+                        var context = new CapabilityContext(world, in entity, in rows);
+                        UpdateRow(in context, row, ref active, ref state, delta, real);
                     }
                 }
             }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private void UpdateRow(World.StorageChunk chunk, int row, EffEntity entity, ref ulong active,
+        private void UpdateRow(in CapabilityContext context, int row, ref ulong active,
             ref TState state, float delta, float real)
         {
-            var context = new CapabilityContext(chunk, entity);
             ulong bit = 1UL << row;
             if ((active & bit) == 0)
             {
-                if (!ShouldActivate(in context, ref state) || chunk.GenerationAt(row) != entity.Generation) return;
+                if (!ShouldActivate(in context, ref state) || !context.IsCurrent(row)) return;
                 active |= bit;
                 OnActivated(in context, ref state);
             }
             else if (ShouldDeactivate(in context, ref state))
             {
-                if (chunk.GenerationAt(row) != entity.Generation) return;
+                if (!context.IsCurrent(row)) return;
                 active &= ~bit;
                 OnDeactivated(in context, ref state);
                 return;
             }
 
-            if (chunk.GenerationAt(row) == entity.Generation) TickActive(in context, ref state, delta, real);
+            if (context.IsCurrent(row)) TickActive(in context, ref state, delta, real);
         }
     }
 }

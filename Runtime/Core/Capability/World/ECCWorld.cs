@@ -18,14 +18,14 @@ namespace GameFrame.Runtime
 
         public void FinishEntityCreation(EffEntity entity)
         {
-            var chunk = RequireChunk(entity);
+            ref var chunk = ref RequireChunk(entity);
             int row = entity.RowIndex;
             ulong bit = 1UL << row;
             if (chunk.IsReady(row) || chunk.IsDestroying(row) || (chunk.InitializingMask & bit) != 0)
                 throw new InvalidOperationException($"Cannot finish creating {entity} twice or during destruction.");
 
-            var systems = chunk.Layout.Systems;
-            var context = new CapabilityContext(chunk, entity);
+            var systems = GetLayout(chunk.LayoutIndex).Systems;
+            var context = new CapabilityContext(this, entity, chunk.Rows);
             int initialized = 0;
             chunk.InitializingMask |= bit;
             try
@@ -41,22 +41,23 @@ namespace GameFrame.Runtime
                 }
                 finally
                 {
-                    chunk.InitializingMask &= ~bit;
+                    // 初始化和回滚回调都可能导致块数组扩容。
+                    GetChunk(entity.ChunkIndex).InitializingMask &= ~bit;
                     DestroyEntity(entity);
                 }
                 throw;
             }
-            chunk.InitializingMask &= ~bit;
-            PublishEntity(entity, chunk);
+            GetChunk(entity.ChunkIndex).InitializingMask &= ~bit;
+            PublishEntity(entity);
         }
 
         protected override void OnEntityDestroying(EffEntity entity)
         {
-            var chunk = RequireChunk(entity);
+            ref var chunk = ref RequireChunk(entity);
             if (!chunk.IsReady(entity.RowIndex)) return;
             // State and ordinary components remain available through the last cleanup callback.
-            var systems = chunk.Layout.Systems;
-            var context = new CapabilityContext(chunk, entity);
+            var systems = GetLayout(chunk.LayoutIndex).Systems;
+            var context = new CapabilityContext(this, entity, chunk.Rows);
             for (int i = systems.Count - 1; i >= 0; i--) systems[i].DestroyEntity(in context);
         }
 
@@ -67,8 +68,10 @@ namespace GameFrame.Runtime
         {
             if (system == null || (uint)system.ID >= (uint)capabilitySystems.Count || capabilitySystems[system.ID] != system)
                 return false;
-            var chunk = FindChunk(entity);
-            return chunk != null && chunk.Layout.Contains(system.StateComponentId) &&
+            int index = FindChunkIndex(entity);
+            if (index < 0) return false;
+            ref var chunk = ref GetChunk(index);
+            return GetLayout(chunk.LayoutIndex).Contains(system.StateComponentId) &&
                    (chunk.Active[system.ID] & (1UL << entity.RowIndex)) != 0;
         }
 

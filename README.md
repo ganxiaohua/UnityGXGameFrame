@@ -28,21 +28,29 @@
 | --- | --- |
 | `World` | 管理实体的创建、销毁、组件访问和分组查询 |
 | `EffEntity` | 用 `Id + Generation` 标识实体，内部保存世界内的 `ChunkIndex` 和块内的 `RowIndex` |
-| `StorageLayout` | 声明预留的组件列以及遍历此布局的能力系统 |
-| `StorageChunk` | 按布局分配一块内存，同一组件的各行连续存放，每列用一个 64 位掩码记录启用情况 |
+| `StorageLayout` | 声明组件列和能力系统，按全局块索引记录所属的块和可用的块 |
+| `StorageChunk` | 用 `LayoutIndex` 指向所属布局，管理块内的行和组件列，每列用一个 64 位掩码记录启用情况 |
 
-以第 2.3 节的移动能力为例。下图只画出两列业务组件。`row 1` 的位置是 10，移动请求占有空间，当前处于停用状态。
+每个 `World` 用一个可扩容的 `StorageChunk[]` 保存所有布局的块。布局和块通过稳定的索引双向关联。以第 2.3 节的移动能力为例，`Mover` 使用第 0 和第 2 块。图中只展开第 0 块的两列业务组件，`row 1` 的位置是 10，移动请求已预留空间，当前停用。
 
 ```text
 World
-  +-- Layout: Mover
-        +-- Chunk 0           row 0      row 1      row 2      ...
+  +-- Layouts
+  |     [0] Mover  -> [0, 2]
+  |     [1] Other  -> [1]
+  +-- StorageChunk[]
+        [0] LayoutIndex = 0   row 0      row 1      row 2      ...
         |     PositionComp    [X = 0]    [X = 10]   [X = 20]
         |     MoveRequestComp [on]       [off]      [on]
-        +-- Chunk 1           ...
+        [1] LayoutIndex = 1
+        [2] LayoutIndex = 0
 ```
 
-读取 `world.GetComp<PositionComp>(entity)` 时，先用 `ChunkIndex` 定位块并校验实体身份，再用组件类型 ID 找到列，检查 `RowIndex` 对应的启用位，最后返回这一行的 `ref`。普通数据列的地址是 **列首地址 + 行号 × 组件大小**。布局构建时就确定了列偏移，扩容只追加块，已有实体不搬行。
+读取 `world.GetComp<PositionComp>(entity)` 时，先用 `ChunkIndex` 定位块并校验实体身份，再用组件类型 ID 找到列，检查 `RowIndex` 对应的启用位，最后返回这一行的 `ref`。普通数据列的地址是 **列首地址 + 行号 × 组件大小**。
+
+回调创建实体时可能触发块数组扩容。框架跨回调保存块索引，返回后按索引从当前数组重新取得 `ref StorageChunk`，避免写入旧数组。每块的组件内存独立分配，数组扩容时已有实体不搬行，组件地址保持不变。
+
+`StorageChunk` 内嵌的 `ChunkRows` 只保存实体数组和组件列索引数组的引用。这两张表在块扩容时保持有效。`CapabilityContext` 复用它们读取组件、校验代次，增删组件和刷新分组时再通过 `World` 和 `Owner.ChunkIndex` 取得当前块。
 
 | 想做什么 | 调用方式 |
 | --- | --- |
@@ -127,7 +135,7 @@ DestroyEntity(entity)
 - 派生 World 通过调用 `DestroyPendingEntities()` 决定何时处理标记。`ECCWorld` 不会自动调用它。战斗项目在 `BattleBaseWorld.OnFixedUpdate()` 最后一行调用，当前固定步的能力和系统添加的标记会在本次处理。暂停固定步期间，请求会保留。
 - 每次调用对分组取一次快照，逐个销毁仍带标记的实体。空组直接跳过。销毁回调中新加入分组的实体留到下次调用，同批实体的销毁顺序不保证。需要立即销毁时直接调用 `DestroyEntity(entity)`。
 - `IsCapabilityActive<TSystem>(entity)` 查询激活状态。用 `ref` 取得 `CapabilityComponent`，成对调用 `Block` 和 `UnBlock` 屏蔽、恢复系统 `Tags` 中的标签。屏蔽期间跳过判定和执行，保留激活状态。
-- 七个生命周期回调的首参都是 `in CapabilityContext context`。访问当前实体时，`context.GetComp<T>()` 返回引用，`context.HasComp<T>()` 判断组件是否启用，`context.TryGetComp<T>(out var value)` 读取副本。它们复用调度器已定位的块，每次访问都校验实体代次和组件启用位。
+- 七个生命周期回调的首参都是 `in CapabilityContext context`。上下文提供当前实体的组件访问入口，回调中即使发生块数组扩容，也可继续通过它访问仍存活的当前实体。`context.GetComp<T>()` 返回引用，`context.HasComp<T>()` 判断组件是否启用，`context.TryGetComp<T>(out var value)` 读取副本。每次访问都校验实体代次和组件启用位。
 - 当前实体的 `AddComp<T>()` 和 `GetOrAddComp<T>()` 都返回引用。前者重复添加会报错，后者仅在组件缺失时添加。`RemoveComp<T>()` 会释放组件，实体失效或组件不存在时返回 `false`。增删沿用 `World` 的布局检查、固定能力状态保护和分组更新，需要显式重新匹配分组时可调用 `Reactive<T>()`。
 - `SetComp<T>(in value)` 覆盖已存在的整个值组件，`AddOrSetComp<T>(in value)` 还会在缺失时添加。只改绑定字段时使用生成的 `context.SetXxx(...)` 或 `context.AddOrSetXxx(...)`，以保留其他字段。持有外部资源的组件使用 `context.AddXxxExternal(...)` 等专用接口初始化，避免整组件赋值覆盖资源句柄。
 - `context.Owner` 是当前实体的 `EffEntity`。跨实体访问仍通过 `World`。移除组件或销毁实体后，停止使用先前取得的引用。即使同一行立即被复用，旧上下文的 `HasComp`、`TryGetComp` 和 `RemoveComp` 也会返回 `false`，获取引用、写入和 `Reactive` 会抛出 `InvalidOperationException`。
