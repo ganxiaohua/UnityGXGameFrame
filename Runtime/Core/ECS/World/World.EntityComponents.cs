@@ -5,6 +5,9 @@ namespace GameFrame.Runtime
 {
     public unsafe partial class World
     {
+        // 能力回调可能改变同一块后续行的激活条件。只跟踪组件启用位的变化。
+        internal ulong ComponentMaskVersion { get; private set; }
+
         public bool HasComp<T>(EffEntity entity) where T : unmanaged, EffComponent => HasComp(entity, ComponentsID<T>.TID);
 
         public bool HasComp(EffEntity entity, int cid)
@@ -90,6 +93,7 @@ namespace GameFrame.Runtime
             T* ptr = chunk.Rows.Add<T>(entity.RowIndex, cid);
             if (ptr == null)
                 throw new InvalidOperationException($"Layout {GetLayout(chunk.LayoutIndex).Type} does not include {typeof(T)}.");
+            unchecked { ComponentMaskVersion++; }
             if (chunk.IsReady(entity.RowIndex)) UpdateGroups(cid, entity, in chunk.Rows);
             return ptr;
         }
@@ -127,6 +131,7 @@ namespace GameFrame.Runtime
             // Clear membership first so recursive disposal cannot release the same component twice.
             int size = componentInfo[cid].Stride;
             var ptr = chunk.Rows.Remove(row, cid, size);
+            unchecked { ComponentMaskVersion++; }
             componentDisposalDepth++;
             try { ComponentDisposeAction.ComponentDisposeActions[cid](ptr); }
             finally

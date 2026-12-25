@@ -9,6 +9,34 @@ namespace GameFrame.Runtime
     /// <summary>无实例字段的伴生状态。回调接收临时引用，组件列仍随布局保留。</summary>
     public interface IEmptyCapabilityState : ICapabilityState { }
 
+    /// <summary>当前块的只读行掩码。每一位对应同一行，只在本次筛选中有效。</summary>
+    public readonly ref struct CapabilityMask
+    {
+        private readonly ChunkRows rows;
+        public ulong Ready { get; }
+
+        internal CapabilityMask(in ChunkRows rows, ulong ready)
+        {
+            this.rows = rows;
+            Ready = ready;
+        }
+
+        /// <summary>返回组件启用位。布局未预留该组件时返回 0。</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ulong Get<T>() where T : unmanaged, EffComponent => rows.GetMask(ComponentsID<T>.TID);
+    }
+
+    /// <summary>按组件掩码预筛激活候选。已激活的行仍由 ShouldDeactivate 决定何时停用。</summary>
+    public abstract class MaskedCapabilitySystem<TState> : CapabilitySystem<TState> where TState : unmanaged, ICapabilityState
+    {
+        /// <summary>只组合当前块的掩码。组件增删后可能再次调用，请勿在此修改世界。</summary>
+        protected abstract ulong GetActivationMask(in CapabilityMask mask);
+
+        protected override bool ShouldActivate(in CapabilityContext context, ref TState state) => true;
+
+        internal ulong SelectRows(in CapabilityMask mask, ulong active) => mask.Ready & (active | GetActivationMask(in mask));
+    }
+
     // One instance per world. Only per-world services and immutable metadata live here.
     public abstract class CapabilitySystem : ISystem
     {
@@ -97,6 +125,7 @@ namespace GameFrame.Runtime
             TState empty = default;
             var tags = Tags;
             var world = World;
+            var filtered = this as MaskedCapabilitySystem<TState>;
             foreach (var layout in layouts)
             {
                 if (layout.ReadyCount == 0) continue;
@@ -109,18 +138,41 @@ namespace GameFrame.Runtime
                     // 回调可能扩容全局块数组，只保留块内稳定的地址和本轮掩码。
                     var rows = chunk.Rows;
                     ref var active = ref chunk.ActiveMask(ID);
+                    if (filtered == null || (mask & ~active) == 0)
+                    {
+                        while (mask != 0)
+                            DispatchRow(GameFrame.Runtime.World.PopRow(ref mask), in rows, ref active);
+                        continue;
+                    }
+
+                    var masks = new CapabilityMask(in rows, mask);
+                    ulong version = world.ComponentMaskVersion;
+                    mask = filtered.SelectRows(in masks, active);
                     while (mask != 0)
                     {
                         int row = GameFrame.Runtime.World.PopRow(ref mask);
-                        ref readonly var entity = ref rows.GetEntity(row);
-                        if (!entity.IsValid || entity.Generation > cutoff) continue;
-                        if (tags.Length != 0 && rows.GetState<CapabilityComponent>(ComponentsID<CapabilityComponent>.TID, row).IsBlock(tags))
-                            continue;
-                        ref var state = ref (isEmpty ? ref empty : ref rows.GetState<TState>(cid, row));
-                        var context = new CapabilityContext(world, in entity, in rows);
-                        UpdateRow(in context, ref active, ref state, delta, real);
+                        DispatchRow(row, in rows, ref active);
+                        if (version == world.ComponentMaskVersion) continue;
+
+                        // 回调可能让后续行加入或退出候选。仅重算原就绪行中尚未经过的部分。
+                        version = world.ComponentMaskVersion;
+                        ulong remaining = masks.Ready & ~(ulong.MaxValue >> (63 - row));
+                        if (remaining == 0) break;
+                        mask = remaining & filtered.SelectRows(in masks, active);
                     }
                 }
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            void DispatchRow(int row, in ChunkRows rows, ref ulong active)
+            {
+                ref readonly var entity = ref rows.GetEntity(row);
+                if (!entity.IsValid || entity.Generation > cutoff) return;
+                if (tags.Length != 0 && rows.GetState<CapabilityComponent>(ComponentsID<CapabilityComponent>.TID, row).IsBlock(tags))
+                    return;
+                ref var state = ref (isEmpty ? ref empty : ref rows.GetState<TState>(cid, row));
+                var context = new CapabilityContext(world, in entity, in rows);
+                UpdateRow(in context, ref active, ref state, delta, real);
             }
         }
 

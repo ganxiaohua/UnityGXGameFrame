@@ -132,6 +132,8 @@ DestroyEntity(entity)
 
 - `UpdateMode` 选择 `Update`、`FixedUpdate` 或 `LateUpdate`。`ECCWorldUnityEcs` 还支持 `FixedUpdateForEndEcs`。同阶段按 `TickGroupOrder` 从小到大执行，同值按注册顺序执行。
 - 在同一系统遍历期间新创建的实体等下次遍历，后续系统可以处理已就绪的新实体。
+- 只有少数实体满足激活条件时，可继承 `MaskedCapabilitySystem<TState>`，在 `GetActivationMask(in CapabilityMask mask)` 中按位组合组件条件。例如 `mask.Get<A>() & (mask.Get<B>() | mask.Get<C>()) & ~mask.Get<D>()` 要求 A 和 B、C 中的至少一个，同时排除 D。布局未预留的组件返回 0。系统只处理就绪行。
+- 掩码只预筛未激活的行，命中后仍可重写 `ShouldActivate` 判断业务数据，默认返回 `true`。已激活行继续由 `ShouldDeactivate` 决定何时停用。回调增删组件后，后续行按最新掩码匹配，`GetActivationMask` 可能多次执行，应保持无副作用。
 - 如果有布局声明了 `DestroyComp`，`ECCWorld` 会在 `BuildLayouts()` 时缓存该组件的分组。给就绪实体添加 `DestroyComp` 即可请求延迟销毁，调用 `RemoveComp<DestroyComp>(entity)` 可在销毁前撤销请求。
 - 派生 World 通过调用 `DestroyPendingEntities()` 决定何时处理标记。`ECCWorld` 不会自动调用它。战斗项目在 `BattleBaseWorld.OnFixedUpdate()` 最后一行调用，当前固定步的能力和系统添加的标记会在本次处理。暂停固定步期间，请求会保留。
 - 每次调用对分组取一次快照，逐个销毁仍带标记的实体。空组直接跳过。销毁回调中新加入分组的实体留到下次调用，同批实体的销毁顺序不保证。需要立即销毁时直接调用 `DestroyEntity(entity)`。
@@ -194,13 +196,13 @@ using GameFrame.Runtime;
 
 namespace GamePlay.Runtime
 {
-    public sealed class MoveCapability : CapabilitySystem<MoveCapabilityStateComp>
+    public sealed class MoveCapability : MaskedCapabilitySystem<MoveCapabilityStateComp>
     {
         public override CapabilitysUpdateMode UpdateMode { get; protected set; }
             = CapabilitysUpdateMode.Update;
 
-        protected override bool ShouldActivate(in CapabilityContext context, ref MoveCapabilityStateComp state)
-            => context.HasComp<MoveRequestComp>();
+        protected override ulong GetActivationMask(in CapabilityMask mask)
+            => mask.Get<MoveRequestComp>();
 
         protected override bool ShouldDeactivate(in CapabilityContext context, ref MoveCapabilityStateComp state)
             => !context.HasComp<MoveRequestComp>();
