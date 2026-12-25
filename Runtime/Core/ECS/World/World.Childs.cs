@@ -104,8 +104,9 @@ namespace GameFrame.Runtime
             ref var chunk = ref GetChunk(entity.ChunkIndex);
             chunk.Publish(entity.RowIndex);
             GetLayout(chunk.LayoutIndex).ReadyCount++;
-            if (groups.Count != 0)
-                foreach (var entry in groups.Values) UpdateGroup(entry, entity);
+            if (groups.Count == 0) return;
+            ulong rowBit = 1UL << entity.RowIndex;
+            foreach (var entry in groups.Values) UpdateGroup(entry, entity, in chunk.Rows, rowBit);
         }
 
         protected virtual void OnEntityCreated(EffEntity entity) { }

@@ -100,23 +100,26 @@ namespace GameFrame.Runtime
                 for (int i = layout.ChunkCount - 1; i >= 0; i--)
                 {
                     ref var chunk = ref GetChunk(layout.ChunkIndexAt(i));
-                    ulong rows = matcher.MatchRows(in chunk);
+                    ulong rows = matcher.MatchRows(in chunk.Rows, chunk.ReadyMask);
                     while (rows != 0)
                         group.Add(chunk.Rows.GetEntity(PopLastRow(ref rows)));
                 }
             }
         }
 
-        private void UpdateGroups(int cid, EffEntity entity)
+        private void UpdateGroups(int cid, EffEntity entity, in ChunkRows rows)
         {
             var affected = groupsByComponent[cid];
             if (affected == null) return;
-            foreach (var entry in affected) UpdateGroup(entry, entity);
+            ulong rowBit = 1UL << entity.RowIndex;
+            for (int i = 0; i < affected.Count; i++)
+                UpdateGroup(affected[i], entity, in rows, rowBit);
         }
 
-        private void UpdateGroup((Matcher matcher, IndexHashSet<EffEntity> group) entry, EffEntity entity)
+        private static void UpdateGroup((Matcher matcher, IndexHashSet<EffEntity> group) entry,
+            EffEntity entity, in ChunkRows rows, ulong rowBit)
         {
-            if (entry.matcher.Match(this, entity)) entry.group.Add(entity);
+            if (entry.matcher.MatchRows(in rows, rowBit) != 0) entry.group.Add(entity);
             else entry.group.Remove(entity);
         }
 

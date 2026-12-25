@@ -51,6 +51,16 @@ namespace GameFrame.Runtime
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public ref T GetComp<T>(EffEntity entity) where T : unmanaged, EffComponent => ref *GetCompPtr<T>(entity);
 
+        /// <summary>返回组件引用，仅在组件缺失时启用并更新分组。</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ref T GetOrAddComp<T>(EffEntity entity) where T : unmanaged, EffComponent
+        {
+            ref var chunk = ref RequireChunk(entity);
+            T* ptr = chunk.Rows.Find<T>(entity.RowIndex);
+            if (ptr == null) ptr = AddComp<T>(ref chunk, entity);
+            return ref *ptr;
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public T* GetCompPtr<T>(EffEntity entity) where T : unmanaged, EffComponent
         {
@@ -80,7 +90,7 @@ namespace GameFrame.Runtime
             T* ptr = chunk.Rows.Add<T>(entity.RowIndex, cid);
             if (ptr == null)
                 throw new InvalidOperationException($"Layout {GetLayout(chunk.LayoutIndex).Type} does not include {typeof(T)}.");
-            if (chunk.IsReady(entity.RowIndex)) UpdateGroups(cid, entity);
+            if (chunk.IsReady(entity.RowIndex)) UpdateGroups(cid, entity, in chunk.Rows);
             return ptr;
         }
 
@@ -98,7 +108,7 @@ namespace GameFrame.Runtime
             if (componentInfo[cid].CapabilityState || (this is ECCWorld && cid == ComponentsID<CapabilityComponent>.TID))
                 throw new InvalidOperationException("Capability state is fixed by the layout.");
             ReleaseEntityComp(ref chunk, entity.RowIndex, cid);
-            if (chunk.IsReady(entity.RowIndex) && chunk.Rows.OwnsRow(entity)) UpdateGroups(cid, entity);
+            if (chunk.IsReady(entity.RowIndex) && chunk.Rows.OwnsRow(entity)) UpdateGroups(cid, entity, in chunk.Rows);
             return true;
         }
 
@@ -109,7 +119,7 @@ namespace GameFrame.Runtime
         internal void Reactive(in StorageChunk chunk, EffEntity entity, int cid)
         {
             if (!chunk.Rows.Has(cid, entity.RowIndex)) throw new InvalidOperationException($"Entity {entity} does not have component {cid}.");
-            if (chunk.IsReady(entity.RowIndex)) UpdateGroups(cid, entity);
+            if (chunk.IsReady(entity.RowIndex)) UpdateGroups(cid, entity, in chunk.Rows);
         }
 
         private void ReleaseEntityComp(ref StorageChunk chunk, int row, int cid)

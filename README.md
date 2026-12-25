@@ -57,6 +57,7 @@ World
 | 判断布局是否预留了这个组件 | `SupportsComponent<T>(entity)` |
 | 判断当前行是否启用 | `HasComp<T>(entity)` |
 | 修改已启用组件 | `ref var data = ref world.GetComp<T>(entity)`。组件未启用时会抛出异常 |
+| 获取或启用组件 | `ref var data = ref world.GetOrAddComp<T>(entity)`。组件已启用时保留原值，缺失时按布局添加 |
 | 尝试读取一份副本 | `TryGetComp<T>(entity, out var data)` |
 | 启用已预留的普通组件 | `AddCompNoGet<T>(entity)`，或在 `unsafe` 中用返回指针的 `AddComp<T>(entity)`。重复添加会抛出异常 |
 | 停用普通组件 | `RemoveComp<T>(entity)` 关闭启用位，释放资源并清零。再次添加从零值开始 |

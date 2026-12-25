@@ -20,14 +20,6 @@
     
     public static EffEntity AddOrSet{0}(this World world, EffEntity effEntity,in {1} param)
     {{
-        var has = world.HasComp<{2}>(effEntity);
-        {2}* p;
-        if(!has)
-        {{
-           p = world.AddComp<{2}>(effEntity);
-        }}else{{
-           p = world.GetCompPtr<{2}>(effEntity);
-        }}
-        p->{3} = param;
+        world.GetOrAddComp<{2}>(effEntity).{3} = param;
         return effEntity;
     }} 

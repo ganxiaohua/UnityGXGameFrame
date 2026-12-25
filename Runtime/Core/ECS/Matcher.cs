@@ -104,22 +104,25 @@ namespace GameFrame.Runtime
             return false;
         }
 
-        internal ulong MatchRows(in StorageChunk chunk)
+        // 首次查询传入整块的就绪位，增量更新只传入当前实体的行位。
+        internal ulong MatchRows(in ChunkRows chunkRows, ulong rows)
         {
-            ulong rows = chunk.ReadyMask;
             if (rows == 0) return 0;
+            if (AllOfIndices is { Length: 1 } && AnyOfIndices == null && NoneOfIndices == null)
+                return rows & chunkRows.GetMask(AllOfIndices[0]);
+
             if (AllOfIndices != null)
             {
                 foreach (int cid in AllOfIndices)
                 {
-                    rows &= chunk.Rows.GetMask(cid);
+                    rows &= chunkRows.GetMask(cid);
                     if (rows == 0) return 0;
                 }
             }
             if (AnyOfIndices != null)
             {
                 ulong any = 0;
-                foreach (int cid in AnyOfIndices) any |= chunk.Rows.GetMask(cid);
+                foreach (int cid in AnyOfIndices) any |= chunkRows.GetMask(cid);
                 rows &= any;
                 if (rows == 0) return 0;
             }
@@ -127,7 +130,7 @@ namespace GameFrame.Runtime
             {
                 foreach (int cid in NoneOfIndices)
                 {
-                    rows &= ~chunk.Rows.GetMask(cid);
+                    rows &= ~chunkRows.GetMask(cid);
                     if (rows == 0) break;
                 }
             }
