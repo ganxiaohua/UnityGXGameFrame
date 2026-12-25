@@ -71,6 +71,7 @@ namespace GameFrame.Runtime
                 throw new Exception($"entity not already  component: {type.FullName}");
             }
 
+            if (entity is World world) world.RequireDisposalAllowed();
             Components.Remove(type);
             Remove(entity);
         }
@@ -261,6 +262,7 @@ namespace GameFrame.Runtime
 
         public void RemoveChild(IEntity entity)
         {
+            if (entity is World world) world.RequireDisposalAllowed();
             if (!Children.Remove(entity))
             {
                 throw new Exception($"entity already not child: {entity.GetType().FullName}");

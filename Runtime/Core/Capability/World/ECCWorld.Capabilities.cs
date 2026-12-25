@@ -51,6 +51,7 @@ namespace GameFrame.Runtime
 
         protected void RunCapabilities(CapabilitysUpdateMode mode, float delta, float real)
         {
+            using var callbacks = new ChunkCallbackScope(this);
             foreach (var system in stages[(int)mode])
             {
                 if (!system.HasEntities) continue;

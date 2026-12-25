@@ -27,6 +27,7 @@ namespace GameFrame.Runtime
             var systems = GetLayout(chunk.LayoutIndex).Systems;
             var context = new CapabilityContext(this, entity, chunk.Rows);
             int initialized = 0;
+            using var callbacks = new ChunkCallbackScope(this);
             chunk.InitializingMask |= bit;
             try
             {
@@ -72,7 +73,7 @@ namespace GameFrame.Runtime
             if (index < 0) return false;
             ref var chunk = ref GetChunk(index);
             return GetLayout(chunk.LayoutIndex).Contains(system.StateComponentId) &&
-                   (chunk.Active[system.ID] & (1UL << entity.RowIndex)) != 0;
+                   (chunk.ActiveMask(system.ID) & (1UL << entity.RowIndex)) != 0;
         }
 
         public override void OnUpdate(float elapseSeconds, float realElapseSeconds)

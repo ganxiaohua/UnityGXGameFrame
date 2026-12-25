@@ -83,6 +83,7 @@ namespace GameFrame.Runtime
             var entity = layout.Allocate(id, checked(++nextEntityGeneration));
             if (recycled) freeIds.Pop();
             children.Set(id, entity);
+            using var callbacks = new ChunkCallbackScope(this);
             try
             {
                 OnEntityCreated(entity);
@@ -132,10 +133,17 @@ namespace GameFrame.Runtime
             if ((chunk.InitializingMask & (1UL << row)) != 0)
                 throw new InvalidOperationException("Cannot destroy an entity inside its own initialization callback.");
             chunk.BeginDestroy(row);
-            // Capability callbacks must still be able to read/remove Owner components.
-            OnEntityDestroying(entity);
-            // 销毁回调可创建其他实体，导致全局块数组扩容。
-            chunk = ref GetChunk(index);
+            try
+            {
+                using var callbacks = new ChunkCallbackScope(this);
+                OnEntityDestroying(entity);
+            }
+            finally
+            {
+                // 回调可能扩容块数组。若回调抛出，仍要允许后续重新销毁这一行。
+                chunk = ref GetChunk(index);
+                chunk.EndDestroy(row);
+            }
             var layout = GetLayout(chunk.LayoutIndex);
             if (chunk.IsReady(row)) layout.ReadyCount--;
             chunk.Invalidate(row);

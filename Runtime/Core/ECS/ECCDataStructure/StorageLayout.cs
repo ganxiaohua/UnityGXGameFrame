@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Unity.Collections.LowLevel.Unsafe;
 
 namespace GameFrame.Runtime
 {
@@ -25,6 +26,9 @@ namespace GameFrame.Runtime
         internal int IdLimit { get; private set; }
         internal int InitialChunkCount => estimatedCount == 0 ? 0 : 1 + (estimatedCount - 1) / ChunkCapacity;
         internal int LiveCount { get; private set; }
+        internal long EntitiesOffset { get; private set; }
+        internal long ColumnsOffset { get; private set; }
+        internal long ActiveOffset { get; private set; }
         internal long ChunkBytes { get; private set; }
         internal int Alignment { get; private set; } = 16;
 
@@ -69,17 +73,32 @@ namespace GameFrame.Runtime
             IdLimit = Math.Max(IdLimit, cid + 1);
 
             var info = metadata[cid];
-            Alignment = Math.Max(Alignment, info.Alignment);
-            long aligned = (ChunkBytes + info.Alignment - 1) & -(long)info.Alignment;
-            offsets[cid] = aligned;
-            ChunkBytes = aligned + (long)info.Stride * ChunkCapacity;
+            offsets[cid] = Reserve(info.Stride, info.Alignment, ChunkCapacity);
+        }
+
+        private long Reserve<T>(int count) where T : unmanaged =>
+            Reserve(UnsafeUtility.SizeOf<T>(), UnsafeUtility.AlignOf<T>(), count);
+
+        private long Reserve(int stride, int alignment, int count)
+        {
+            Alignment = Math.Max(Alignment, alignment);
+            long offset = checked(ChunkBytes + (alignment - 1)) & -(long)alignment;
+            ChunkBytes = checked(offset + (long)stride * count);
+            return offset;
         }
 
         internal void Build()
         {
             if (world is ECCWorld && !Contains(ComponentsID<CapabilityComponent>.TID))
                 throw new InvalidOperationException($"Layout {Type} must include CapabilityComponent.");
-            frozen = true;
+            if (!frozen)
+            {
+                // 组件列在 Include 时排好，三个索引区的长度在布局冻结时才确定。
+                EntitiesOffset = Reserve<EffEntity>(ChunkCapacity);
+                ColumnsOffset = Reserve<ComponentColumn>(IdLimit);
+                ActiveOffset = Reserve<ulong>(ActiveMaskCount);
+                frozen = true;
+            }
             while (ChunkCount < InitialChunkCount) AppendChunk();
         }
 

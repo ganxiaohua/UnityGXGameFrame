@@ -140,6 +140,8 @@ namespace GameFrame.Runtime
 
             public void OnRelease(IDisposable disposable)
             {
+                // Dispose 在入队之后才执行，先排除仍被回调借用的世界。
+                if (disposable is World world) world.RequireDisposalAllowed();
                 lock (references)
                 {
 #if UNITY_EDITOR

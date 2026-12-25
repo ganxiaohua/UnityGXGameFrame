@@ -142,11 +142,39 @@ namespace GameFrame.Runtime
         {
         }
 
+        // 回调可嵌套创建或销毁其他实体，但不能释放外层仍在使用的块内存。
+        private int chunkCallbackDepth;
+
+        internal readonly ref struct ChunkCallbackScope
+        {
+            private readonly World world;
+
+            internal ChunkCallbackScope(World world)
+            {
+                this.world = world;
+                world.chunkCallbackDepth++;
+            }
+
+            public void Dispose() => world.chunkCallbackDepth--;
+        }
+
+        internal void RequireDisposalAllowed()
+        {
+            if (chunkCallbackDepth != 0 || componentDisposalDepth != 0)
+                throw new InvalidOperationException("Cannot dispose a world during an entity, capability or component callback.");
+        }
+
         public virtual void Dispose()
         {
             if (disposing || !initialized) return;
+            RequireDisposalAllowed();
             disposing = true;
+            DisposeCore();
+        }
 
+        // 派生世界的资源清理也必须在释放检查之后开始。
+        protected virtual void DisposeCore()
+        {
             DisposeChilds();
             OnDisposeSystems();
             DisposeWorld();

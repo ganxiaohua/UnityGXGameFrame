@@ -76,12 +76,13 @@ namespace GameFrame.Runtime
         {
             ref var chunk = ref context.Chunk;
             int row = context.Owner.RowIndex;
-            ulong bit = 1UL << row;
+            ulong bit = context.RowBit;
             TState empty = default;
             ref var state = ref (IsEmptyState ? ref empty : ref chunk.Rows.GetState<TState>(StateComponentId, row));
-            if ((chunk.Active[ID] & bit) != 0)
+            ref var active = ref chunk.ActiveMask(ID);
+            if ((active & bit) != 0)
             {
-                chunk.Active[ID] &= ~bit;
+                active &= ~bit;
                 OnDeactivated(in context, ref state);
             }
             OnDestroy(in context, ref state);
@@ -105,9 +106,9 @@ namespace GameFrame.Runtime
                     ref var chunk = ref world.GetChunk(layout.ChunkIndexAt(i));
                     ulong mask = chunk.ReadyMask;
                     if (mask == 0) continue;
-                    // 跨行回调只保留独立数组的引用和本轮掩码，不能继续访问可能已经搬迁的 chunk。
+                    // 回调可能扩容全局块数组，只保留块内稳定的地址和本轮掩码。
                     var rows = chunk.Rows;
-                    ref var active = ref chunk.Active[ID];
+                    ref var active = ref chunk.ActiveMask(ID);
                     while (mask != 0)
                     {
                         int row = GameFrame.Runtime.World.PopRow(ref mask);
@@ -117,32 +118,32 @@ namespace GameFrame.Runtime
                             continue;
                         ref var state = ref (isEmpty ? ref empty : ref rows.GetState<TState>(cid, row));
                         var context = new CapabilityContext(world, in entity, in rows);
-                        UpdateRow(in context, row, ref active, ref state, delta, real);
+                        UpdateRow(in context, ref active, ref state, delta, real);
                     }
                 }
             }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private void UpdateRow(in CapabilityContext context, int row, ref ulong active,
+        private void UpdateRow(in CapabilityContext context, ref ulong active,
             ref TState state, float delta, float real)
         {
-            ulong bit = 1UL << row;
+            ulong bit = context.RowBit;
             if ((active & bit) == 0)
             {
-                if (!ShouldActivate(in context, ref state) || !context.IsCurrent(row)) return;
+                if (!ShouldActivate(in context, ref state) || !context.IsCurrent()) return;
                 active |= bit;
                 OnActivated(in context, ref state);
             }
             else if (ShouldDeactivate(in context, ref state))
             {
-                if (!context.IsCurrent(row)) return;
+                if (!context.IsCurrent()) return;
                 active &= ~bit;
                 OnDeactivated(in context, ref state);
                 return;
             }
 
-            if (context.IsCurrent(row)) TickActive(in context, ref state, delta, real);
+            if (context.IsCurrent()) TickActive(in context, ref state, delta, real);
         }
     }
 }

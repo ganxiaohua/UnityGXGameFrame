@@ -8,12 +8,13 @@ namespace GameFrame.Runtime
     internal unsafe struct StorageChunk
     {
         internal readonly int LayoutIndex;
+        private readonly int activeMaskCount;
         internal readonly ChunkRows Rows;
-        internal readonly ulong[] Active;
+        private readonly ulong* active;
         internal ulong ReadyMask { readonly get; private set; }
         internal ulong InitializingMask;
 
-        private byte* data;
+        private readonly byte* data;
         private ulong freeRows;
         private ulong destroyingRows;
 
@@ -23,16 +24,21 @@ namespace GameFrame.Runtime
         {
             LayoutIndex = layout.LayoutIndex;
             freeRows = ulong.MaxValue >> (64 - layout.ChunkCapacity);
-            Rows = new ChunkRows(layout);
-            Active = layout.ActiveMaskCount == 0 ? Array.Empty<ulong>() : new ulong[layout.ActiveMaskCount];
-            if (layout.ChunkBytes == 0) return;
+            activeMaskCount = layout.ActiveMaskCount;
 #if !Tracked
             data = (byte*)UnsafeUtility.Malloc(layout.ChunkBytes, layout.Alignment, Allocator.Persistent);
 #else
             data = (byte*)UnsafeUtility.MallocTracked(layout.ChunkBytes, layout.Alignment, Allocator.Persistent, ConstTrackEdId.Components);
 #endif
             UnsafeUtility.MemClear(data, layout.ChunkBytes);
-            Rows.BindColumns(layout, data);
+            Rows = new ChunkRows(layout, data);
+            active = (ulong*)(data + layout.ActiveOffset);
+        }
+
+        internal readonly ref ulong ActiveMask(int systemId)
+        {
+            if ((uint)systemId >= (uint)activeMaskCount) throw new IndexOutOfRangeException();
+            return ref active[systemId];
         }
 
         internal EffEntity Allocate(int id, ulong generation, int chunkIndex, List<CapabilitySystem> systems)
@@ -47,6 +53,8 @@ namespace GameFrame.Runtime
 
         internal void BeginDestroy(int row) => destroyingRows |= 1UL << row;
 
+        internal void EndDestroy(int row) => destroyingRows &= ~(1UL << row);
+
         internal readonly bool IsReady(int row) => (ReadyMask & (1UL << row)) != 0;
 
         internal void Publish(int row) => ReadyMask |= 1UL << row;
@@ -57,22 +65,17 @@ namespace GameFrame.Runtime
             Rows.Invalidate(row);
         }
 
-        internal void Release(int row)
-        {
-            destroyingRows &= ~(1UL << row);
-            freeRows |= 1UL << row;
-        }
+        internal void Release(int row) => freeRows |= 1UL << row;
 
         internal void Dispose()
         {
             if (data == null) return;
-            Rows.ClearColumns();
 #if !Tracked
             UnsafeUtility.Free(data, Allocator.Persistent);
 #else
             UnsafeUtility.FreeTracked(data, Allocator.Persistent);
 #endif
-            data = null;
+            this = default;
         }
     }
 }
