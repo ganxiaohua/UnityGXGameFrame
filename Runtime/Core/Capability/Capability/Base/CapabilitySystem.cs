@@ -38,8 +38,8 @@ namespace GameFrame.Runtime
         internal void AddLayout(World.StorageLayout layout) => layouts.Add(layout);
 
         internal abstract void RegisterState(ECCWorld world);
-        internal abstract void InitializeEntity(EffEntity entity);
-        internal abstract void DestroyEntity(EffEntity entity, World.StorageChunk chunk);
+        internal abstract void InitializeEntity(in CapabilityContext context);
+        internal abstract void DestroyEntity(in CapabilityContext context);
         internal abstract void Run(float delta, float real);
 
         public virtual void Dispose()
@@ -55,35 +55,36 @@ namespace GameFrame.Runtime
 
         public sealed override int StateComponentId => ComponentsID<TState>.TID;
 
-        protected virtual void OnInitialize(EffEntity entity, ref TState state) { }
-        protected virtual void OnDestroy(EffEntity entity, ref TState state) { }
-        protected abstract bool ShouldActivate(EffEntity entity, ref TState state);
-        protected abstract bool ShouldDeactivate(EffEntity entity, ref TState state);
-        protected virtual void OnActivated(EffEntity entity, ref TState state) { }
-        protected virtual void OnDeactivated(EffEntity entity, ref TState state) { }
-        protected virtual void TickActive(EffEntity owner, ref TState state, float deltaTime, float realElapseSeconds) { }
+        protected virtual void OnInitialize(in CapabilityContext context, ref TState state) { }
+        protected virtual void OnDestroy(in CapabilityContext context, ref TState state) { }
+        protected abstract bool ShouldActivate(in CapabilityContext context, ref TState state);
+        protected abstract bool ShouldDeactivate(in CapabilityContext context, ref TState state);
+        protected virtual void OnActivated(in CapabilityContext context, ref TState state) { }
+        protected virtual void OnDeactivated(in CapabilityContext context, ref TState state) { }
+        protected virtual void TickActive(in CapabilityContext context, ref TState state, float deltaTime, float realElapseSeconds) { }
 
         internal sealed override void RegisterState(ECCWorld world) => world.RegisterComp<TState>();
 
-        internal sealed override void InitializeEntity(EffEntity entity)
+        internal sealed override void InitializeEntity(in CapabilityContext context)
         {
             TState empty = default;
-            ref var state = ref (IsEmptyState ? ref empty : ref World.GetComp<TState>(entity));
-            OnInitialize(entity, ref state);
+            ref var state = ref (IsEmptyState ? ref empty : ref context.GetComp<TState>());
+            OnInitialize(in context, ref state);
         }
 
-        internal sealed override void DestroyEntity(EffEntity entity, World.StorageChunk chunk)
+        internal sealed override void DestroyEntity(in CapabilityContext context)
         {
-            int row = entity.RowIndex;
+            var chunk = context.Chunk;
+            int row = context.Owner.RowIndex;
             ulong bit = 1UL << row;
             TState empty = default;
             ref var state = ref (IsEmptyState ? ref empty : ref chunk.GetState<TState>(StateComponentId, row));
             if ((chunk.Active[ID] & bit) != 0)
             {
                 chunk.Active[ID] &= ~bit;
-                OnDeactivated(entity, ref state);
+                OnDeactivated(in context, ref state);
             }
-            OnDestroy(entity, ref state);
+            OnDestroy(in context, ref state);
         }
 
         internal sealed override void Run(float delta, float real)
@@ -123,22 +124,23 @@ namespace GameFrame.Runtime
         private void UpdateRow(World.StorageChunk chunk, int row, EffEntity entity, ref ulong active,
             ref TState state, float delta, float real)
         {
+            var context = new CapabilityContext(chunk, entity);
             ulong bit = 1UL << row;
             if ((active & bit) == 0)
             {
-                if (!ShouldActivate(entity, ref state) || chunk.GenerationAt(row) != entity.Generation) return;
+                if (!ShouldActivate(in context, ref state) || chunk.GenerationAt(row) != entity.Generation) return;
                 active |= bit;
-                OnActivated(entity, ref state);
+                OnActivated(in context, ref state);
             }
-            else if (ShouldDeactivate(entity, ref state))
+            else if (ShouldDeactivate(in context, ref state))
             {
                 if (chunk.GenerationAt(row) != entity.Generation) return;
                 active &= ~bit;
-                OnDeactivated(entity, ref state);
+                OnDeactivated(in context, ref state);
                 return;
             }
 
-            if (chunk.GenerationAt(row) == entity.Generation) TickActive(entity, ref state, delta, real);
+            if (chunk.GenerationAt(row) == entity.Generation) TickActive(in context, ref state, delta, real);
         }
     }
 }

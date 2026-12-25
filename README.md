@@ -127,7 +127,11 @@ DestroyEntity(entity)
 - 派生 World 通过调用 `DestroyPendingEntities()` 决定何时处理标记。`ECCWorld` 不会自动调用它。战斗项目在 `BattleBaseWorld.OnFixedUpdate()` 最后一行调用，当前固定步的能力和系统添加的标记会在本次处理。暂停固定步期间，请求会保留。
 - 每次调用对分组取一次快照，逐个销毁仍带标记的实体。空组直接跳过。销毁回调中新加入分组的实体留到下次调用，同批实体的销毁顺序不保证。需要立即销毁时直接调用 `DestroyEntity(entity)`。
 - `IsCapabilityActive<TSystem>(entity)` 查询激活状态。用 `ref` 取得 `CapabilityComponent`，成对调用 `Block` 和 `UnBlock` 屏蔽、恢复系统 `Tags` 中的标签。屏蔽期间跳过判定和执行，保留激活状态。
-- 异步操作开始前记录 `World.Versions`。`await` 返回后先核对世界版本和 `World.IsAlive(entity)`，再按业务需要检查能力是否仍然激活或请求是否已过期。重新获取组件，避免跨 `await` 持有引用。
+- 七个生命周期回调的首参都是 `in CapabilityContext context`。访问当前实体时，`context.GetComp<T>()` 返回引用，`context.HasComp<T>()` 判断组件是否启用，`context.TryGetComp<T>(out var value)` 读取副本。它们复用调度器已定位的块，每次访问都校验实体代次和组件启用位。
+- 当前实体的 `AddComp<T>()` 和 `GetOrAddComp<T>()` 都返回引用。前者重复添加会报错，后者仅在组件缺失时添加。`RemoveComp<T>()` 会释放组件，实体失效或组件不存在时返回 `false`。增删沿用 `World` 的布局检查、固定能力状态保护和分组更新，需要显式重新匹配分组时可调用 `Reactive<T>()`。
+- `SetComp<T>(in value)` 覆盖已存在的整个值组件，`AddOrSetComp<T>(in value)` 还会在缺失时添加。只改绑定字段时使用生成的 `context.SetXxx(...)` 或 `context.AddOrSetXxx(...)`，以保留其他字段。持有外部资源的组件使用 `context.AddXxxExternal(...)` 等专用接口初始化，避免整组件赋值覆盖资源句柄。
+- `context.Owner` 是当前实体的 `EffEntity`。跨实体访问仍通过 `World`。移除组件或销毁实体后，停止使用先前取得的引用。即使同一行立即被复用，旧上下文的 `HasComp`、`TryGetComp` 和 `RemoveComp` 也会返回 `false`，获取引用、写入和 `Reactive` 会抛出 `InvalidOperationException`。
+- `CapabilityContext` 是仅供同步回调使用的 `readonly ref struct`。异步操作开始前复制 `context.Owner` 并记录 `World.Versions`。`await` 返回后先核对世界版本和 `World.IsAlive(entity)`，再按业务需要检查能力是否仍然激活或请求是否已过期。重新获取组件，避免跨 `await` 持有引用。
 
 #### 2.3 从零实现一个移动能力
 
@@ -186,17 +190,17 @@ namespace GamePlay.Runtime
         public override CapabilitysUpdateMode UpdateMode { get; protected set; }
             = CapabilitysUpdateMode.Update;
 
-        protected override bool ShouldActivate(EffEntity entity, ref MoveCapabilityStateComp state)
-            => World.HasComp<MoveRequestComp>(entity);
+        protected override bool ShouldActivate(in CapabilityContext context, ref MoveCapabilityStateComp state)
+            => context.HasComp<MoveRequestComp>();
 
-        protected override bool ShouldDeactivate(EffEntity entity, ref MoveCapabilityStateComp state)
-            => !World.HasComp<MoveRequestComp>(entity);
+        protected override bool ShouldDeactivate(in CapabilityContext context, ref MoveCapabilityStateComp state)
+            => !context.HasComp<MoveRequestComp>();
 
-        protected override void TickActive(EffEntity entity, ref MoveCapabilityStateComp state,
+        protected override void TickActive(in CapabilityContext context, ref MoveCapabilityStateComp state,
             float deltaTime, float realElapseSeconds)
         {
-            ref var position = ref World.GetComp<PositionComp>(entity);
-            position.X += World.GetComp<MoveRequestComp>(entity).Speed * deltaTime;
+            ref var position = ref context.GetComp<PositionComp>();
+            position.X += context.GetComp<MoveRequestComp>().Speed * deltaTime;
             state.MovingSeconds += deltaTime;
         }
     }

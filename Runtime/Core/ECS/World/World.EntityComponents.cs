@@ -55,16 +55,20 @@ namespace GameFrame.Runtime
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static InvalidOperationException MissingComponent(EffEntity entity, Type type) =>
+        internal static InvalidOperationException MissingComponent(EffEntity entity, Type type) =>
             new($"Entity {entity} does not have {type.FullName}.");
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void AddCompNoGet<T>(EffEntity entity) where T : unmanaged, EffComponent => AddComp<T>(entity);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public T* AddComp<T>(EffEntity entity) where T : unmanaged, EffComponent
+        public T* AddComp<T>(EffEntity entity) where T : unmanaged, EffComponent =>
+            AddComp<T>(RequireChunk(entity), entity);
+
+        // World 和同步能力回调各自校验实体，在这里共用组件生命周期与分组维护。
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal T* AddComp<T>(StorageChunk chunk, EffEntity entity) where T : unmanaged, EffComponent
         {
-            var chunk = RequireChunk(entity);
             int cid = ComponentsID<T>.TID;
             if (componentDisposalDepth != 0)
                 throw new InvalidOperationException("Components cannot be added from a component's Dispose callback.");
@@ -78,7 +82,12 @@ namespace GameFrame.Runtime
         public bool RemoveComp(EffEntity entity, int cid)
         {
             var chunk = FindChunk(entity);
-            if (chunk == null || !chunk.Has(cid, entity.RowIndex)) return false;
+            return chunk != null && RemoveComp(chunk, entity, cid);
+        }
+
+        internal bool RemoveComp(StorageChunk chunk, EffEntity entity, int cid)
+        {
+            if (!chunk.Has(cid, entity.RowIndex)) return false;
             if (componentInfo[cid].CapabilityState || (this is ECCWorld && cid == ComponentsID<CapabilityComponent>.TID))
                 throw new InvalidOperationException("Capability state is fixed by the layout.");
             ReleaseEntityComp(chunk, entity.RowIndex, cid);
@@ -88,9 +97,10 @@ namespace GameFrame.Runtime
 
         public void Reactive<T>(EffEntity entity) where T : unmanaged, EffComponent => Reactive(entity, ComponentsID<T>.TID);
 
-        public void Reactive(EffEntity entity, int cid)
+        public void Reactive(EffEntity entity, int cid) => Reactive(RequireChunk(entity), entity, cid);
+
+        internal void Reactive(StorageChunk chunk, EffEntity entity, int cid)
         {
-            var chunk = RequireChunk(entity);
             if (!chunk.Has(cid, entity.RowIndex)) throw new InvalidOperationException($"Entity {entity} does not have component {cid}.");
             if (chunk.IsReady(entity.RowIndex)) UpdateGroups(cid, entity);
         }

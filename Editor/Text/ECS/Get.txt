@@ -15,6 +15,11 @@
          return world.TryGetComp<{1}>(effEntity, out data);
       }}   
     
+    public static void Reactive{0}(this in CapabilityContext context)
+    {{
+        context.Reactive<{1}>();
+    }}
+
     public static void Reactive{0}(this World world, EffEntity effEntity)
     {{
         world.Reactive<{1}>(effEntity);

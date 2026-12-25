@@ -178,13 +178,13 @@ namespace GameFrame.Runtime
         internal StorageChunk RequireChunk(in EffEntity entity) => FindChunk(entity) ?? throw MissingEntity(entity);
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static InvalidOperationException MissingEntity(EffEntity entity) =>
+        internal static InvalidOperationException MissingEntity(EffEntity entity) =>
             new($"Entity {entity} is not alive in this world.");
 
         internal sealed class StorageLayout : IDisposable
         {
             private readonly int estimatedCount;
-            private readonly World world;
+            internal readonly World OwnerWorld;
             private readonly List<StorageChunk> chunks = new();
             private readonly Queue<StorageChunk> available = new();
             private readonly long[] offsets;
@@ -206,7 +206,7 @@ namespace GameFrame.Runtime
 
             internal StorageLayout(World world, Type type, int estimate, int capacity)
             {
-                this.world = world;
+                OwnerWorld = world;
                 Type = type;
                 estimatedCount = estimate;
                 ChunkCapacity = capacity;
@@ -219,7 +219,7 @@ namespace GameFrame.Runtime
 
             internal void Bind<T>() where T : CapabilitySystem
             {
-                if (world is not ECCWorld ecc)
+                if (OwnerWorld is not ECCWorld ecc)
                     throw new InvalidOperationException("Capability systems require an ECCWorld.");
                 var system = ecc.RequireCapability<T>();
                 Include(system.StateComponentId, system);
@@ -228,7 +228,7 @@ namespace GameFrame.Runtime
             internal void Include(int cid, CapabilitySystem system = null)
             {
                 if (frozen) throw new InvalidOperationException($"Layout {Type} is already fixed.");
-                var metadata = world.componentInfo;
+                var metadata = OwnerWorld.componentInfo;
                 if ((uint)cid >= (uint)metadata.Length || metadata[cid].Alignment == 0)
                     throw new InvalidOperationException($"Register component {cid} before including it in {Type}.");
                 if (metadata[cid].CapabilityState && system == null)
@@ -252,7 +252,7 @@ namespace GameFrame.Runtime
 
             internal void Build()
             {
-                if (world is ECCWorld && !Contains(ComponentsID<CapabilityComponent>.TID))
+                if (OwnerWorld is ECCWorld && !Contains(ComponentsID<CapabilityComponent>.TID))
                     throw new InvalidOperationException($"Layout {Type} must include CapabilityComponent.");
                 frozen = true;
                 while (chunks.Count < InitialChunkCount) AppendChunk();
@@ -260,7 +260,7 @@ namespace GameFrame.Runtime
 
             private void AppendChunk()
             {
-                var chunk = world.CreateChunk(this);
+                var chunk = OwnerWorld.CreateChunk(this);
                 chunks.Add(chunk);
                 available.Enqueue(chunk);
             }

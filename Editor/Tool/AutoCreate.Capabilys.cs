@@ -20,7 +20,7 @@ namespace GameFrame.Editor
             Debugger.Log("生成完毕");
         }
 
-        // Preserve existing ties across regeneration, even when component generation clears the output directory.
+        // Preserve the order of systems with the same tick priority across regeneration.
         private static Dictionary<string, int> ReadCapabilityOrder()
         {
             var order = new Dictionary<string, int>();
@@ -51,10 +51,12 @@ namespace GameFrame.Editor
                 return comparison != 0 ? comparison : string.CompareOrdinal(left.GetType().FullName, right.GetType().FullName);
             });
 
+            string template = sTextDictionary[CreateAuto.Capability];
+            string newline = template.Contains("\r\n") ? "\r\n" : "\n";
             sTempStr.Clear();
             foreach (var system in systems)
-                sTempStr.AppendLine($"        world.RegisterCapability<{system.GetType().FullName}>();");
-            File.WriteAllText(CapabilityPath, string.Format(sTextDictionary[CreateAuto.Capability], systems.Count, sTempStr));
+                sTempStr.Append($"        world.RegisterCapability<{system.GetType().FullName}>();").Append(newline);
+            File.WriteAllText(CapabilityPath, string.Format(template, systems.Count, sTempStr));
         }
     }
 }

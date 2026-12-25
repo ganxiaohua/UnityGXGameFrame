@@ -1,8 +1,20 @@
  
+    public static void Set{0}External(this in CapabilityContext context, {3} param)
+    {{
+        context.GetComp<{2}>().Set(param);
+    }}
+
+    public static void AddOrSet{0}External(this in CapabilityContext context, {3} param)
+    {{
+        if (context.HasComp<{2}>())
+            context.GetComp<{2}>().Set(param);
+        else
+            context.AddComp<{2}>().Init(param);
+    }}
+
     public static void Set{0}External(this World world, EffEntity effEntity,{3} param)
     {{
-        var data =  world.AddComp<{2}>(effEntity);
-        data->Set(param);
+        world.GetComp<{2}>(effEntity).Set(param);
     }}
     
     public static void AddOrSet{0}External(this World world, EffEntity effEntity,{3} param)

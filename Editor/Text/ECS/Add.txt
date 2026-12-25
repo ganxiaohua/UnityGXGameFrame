@@ -4,6 +4,11 @@
         return world.AddComp<{2}>(effEntity);
     }}
     
+    public static void Add{0}(this in CapabilityContext context)
+    {{
+        context.AddComp<{2}>();
+    }}
+
     public static void Add{0}(this World world, EffEntity effEntity)
     {{
         world.AddComp<{2}>(effEntity);

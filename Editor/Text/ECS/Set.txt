@@ -1,4 +1,16 @@
  
+    public static EffEntity Set{0}(this in CapabilityContext context, in {1} param)
+    {{
+        context.GetComp<{2}>().{3} = param;
+        return context.Owner;
+    }}
+
+    public static EffEntity AddOrSet{0}(this in CapabilityContext context, in {1} param)
+    {{
+        context.GetOrAddComp<{2}>().{3} = param;
+        return context.Owner;
+    }}
+
     public static EffEntity Set{0}(this World world, EffEntity effEntity,in {1} param)
     {{
         var p = world.GetCompPtr<{2}>(effEntity);

@@ -1,5 +1,10 @@
 
   
+    public static void Add{0}External(this in CapabilityContext context, {3} param)
+    {{
+        context.AddComp<{2}>().Init(param);
+    }}
+
     public static void Add{0}External(this World world, EffEntity effEntity,{3} param)
     {{
         var data =  world.AddComp<{2}>(effEntity);

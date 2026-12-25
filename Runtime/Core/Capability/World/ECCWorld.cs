@@ -25,18 +25,19 @@ namespace GameFrame.Runtime
                 throw new InvalidOperationException($"Cannot finish creating {entity} twice or during destruction.");
 
             var systems = chunk.Layout.Systems;
+            var context = new CapabilityContext(chunk, entity);
             int initialized = 0;
             chunk.InitializingMask |= bit;
             try
             {
                 for (; initialized < systems.Count; initialized++)
-                    systems[initialized].InitializeEntity(entity);
+                    systems[initialized].InitializeEntity(in context);
             }
             catch
             {
                 try
                 {
-                    while (initialized > 0) systems[--initialized].DestroyEntity(entity, chunk);
+                    while (initialized > 0) systems[--initialized].DestroyEntity(in context);
                 }
                 finally
                 {
@@ -55,7 +56,8 @@ namespace GameFrame.Runtime
             if (!chunk.IsReady(entity.RowIndex)) return;
             // State and ordinary components remain available through the last cleanup callback.
             var systems = chunk.Layout.Systems;
-            for (int i = systems.Count - 1; i >= 0; i--) systems[i].DestroyEntity(entity, chunk);
+            var context = new CapabilityContext(chunk, entity);
+            for (int i = systems.Count - 1; i >= 0; i--) systems[i].DestroyEntity(in context);
         }
 
         public bool IsCapabilityActive<T>(EffEntity entity) where T : CapabilitySystem =>
