@@ -8,6 +8,15 @@ namespace GameFrame.Runtime
 
     /// <summary>无实例字段的伴生状态。回调接收临时引用，组件列仍随布局保留。</summary>
     public interface IEmptyCapabilityState : ICapabilityState { }
+    
+    
+    internal interface ICapabilityBatch
+    {
+        bool HasPending { get; }
+        void BeginStep();
+        void EndStep();
+    }
+
 
     /// <summary>当前块的只读行掩码。每一位对应同一行，只在本次筛选中有效。</summary>
     public readonly ref struct CapabilityMask
@@ -57,7 +66,7 @@ namespace GameFrame.Runtime
             }
         }
 
-        internal void Initialize(ECCWorld world, int id)
+        internal virtual void Initialize(ECCWorld world, int id)
         {
             World = world;
             ID = id;
@@ -80,6 +89,12 @@ namespace GameFrame.Runtime
     public abstract class CapabilitySystem<TState> : CapabilitySystem where TState : unmanaged, ICapabilityState
     {
         private static readonly bool IsEmptyState = typeof(IEmptyCapabilityState).IsAssignableFrom(typeof(TState));
+        private readonly MaskedCapabilitySystem<TState> filtered;
+
+        protected CapabilitySystem()
+        {
+            filtered = this as MaskedCapabilitySystem<TState>;
+        }
 
         public sealed override int StateComponentId => ComponentsID<TState>.TID;
 
@@ -116,7 +131,7 @@ namespace GameFrame.Runtime
             OnDestroy(in context, ref state);
         }
 
-        internal sealed override void Run(float delta, float real)
+        internal override void Run(float delta, float real)
         {
             // A callback can destroy another row and immediately reuse it in the same pass.
             ulong cutoff = GameFrame.Runtime.World.LastEntityGeneration;
@@ -125,7 +140,6 @@ namespace GameFrame.Runtime
             TState empty = default;
             var tags = Tags;
             var world = World;
-            var filtered = this as MaskedCapabilitySystem<TState>;
             foreach (var layout in layouts)
             {
                 if (layout.ReadyCount == 0) continue;
@@ -177,8 +191,7 @@ namespace GameFrame.Runtime
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private void UpdateRow(in CapabilityContext context, ref ulong active,
-            ref TState state, float delta, float real)
+        private void UpdateRow(in CapabilityContext context, ref ulong active, ref TState state, float delta, float real)
         {
             ulong bit = context.RowBit;
             if ((active & bit) == 0)

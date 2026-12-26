@@ -10,7 +10,19 @@ namespace GameFrame.Runtime
         private readonly Dictionary<Type, CapabilitySystem> byType = new();
         private readonly HashSet<int> stateIds = new();
         private readonly List<CapabilitySystem>[] stages = { new(), new(), new(), new() };
+        private Stack<ChunkJobBuffers> freeChunkBuffers;
         public IReadOnlyList<CapabilitySystem> CapabilitySystems => capabilitySystems;
+
+        // 收集期间的回调可能驱动其他阶段，嵌套系统需要独立的块列表。
+        internal ChunkJobBuffers RentChunkJobBuffers()
+        {
+            freeChunkBuffers ??= new Stack<ChunkJobBuffers>(1);
+            if (!freeChunkBuffers.TryPop(out var buffers)) return new ChunkJobBuffers();
+            buffers.Chunks.Clear();
+            return buffers;
+        }
+
+        internal void ReturnChunkJobBuffers(ChunkJobBuffers buffers) => freeChunkBuffers.Push(buffers);
 
         internal CapabilitySystem RequireCapability<T>() where T : CapabilitySystem =>
             byType.TryGetValue(typeof(T), out var system) ? system :
@@ -80,6 +92,11 @@ namespace GameFrame.Runtime
         private void DisposeCapabilities()
         {
             foreach (var system in capabilitySystems) system.Dispose();
+            if (freeChunkBuffers != null)
+            {
+                while (freeChunkBuffers.TryPop(out var buffers)) buffers.Dispose();
+                freeChunkBuffers = null;
+            }
             foreach (var stage in stages) stage.Clear();
             capabilitySystems.Clear();
             byType.Clear();

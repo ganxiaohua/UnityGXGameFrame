@@ -64,7 +64,7 @@ World
 
 `GetGroup(matcher)` 首次查询时先排除不可能匹配的布局，再用各块的就绪位和组件启用位计算 `All`、`Any`、`NoneOf`。相同条件返回同一个 `IndexHashSet<EffEntity>`。世界在实体就绪、增删组件和销毁时自动更新集合，调用方只需读取。若上图三行都已就绪，按 `MoveRequestComp` 查询的结果只包含第 0、2 行。
 
-组件访问在主线程进行。移除组件、销毁实体或释放世界后，旧的 `ref` 和指针失效。行号可能复用，应通过 `world.IsAlive(entity)` 判断原实体是否仍然存活。
+通过 `World` 访问组件应在主线程进行。第 2.5 节的并行任务通过专用上下文访问当前行。移除组件、销毁实体或释放世界后，旧的 `ref` 和指针失效。行号可能复用，应通过 `world.IsAlive(entity)` 判断原实体是否仍然存活。
 
 #### 1.2 实体生命周期管理
 
@@ -317,6 +317,78 @@ FinishEntityCreation(entity);
 - **固定步 N+1** 先等上一批搜索完成，再按实体遍历顺序校验和应用路径。两个固定步可以处于同一渲染帧。首次等待期间不启动动作，重新规划时仍合法的当前动作可以继续，旧路径不会启动下一项。
 - `SetFinishedAction` 表示本次规划结束。已满足目标和无解都会返回空路径并通知一次。实体销毁或输入改变导致旧结果失效时，不通知旧请求。目标、动作回调和组件读写始终留在主线程。
 - Profiler 中可查看 `GOAP.Schedule` 和 `GOAP.CompletePrevious`。每个世界会保留搜索工作区供后续固定步复用，释放世界时会完成在途任务并回收内存。
+
+#### 2.5 按 Chunk 并行计算
+
+当每个实体都能独立计算时，可以让同一能力的多个块并行执行。主线程按原顺序处理标签、激活和停用，并收集有效行。每次 Job 迭代独占一个块，逐行更新组件和伴生状态。框架等待所有块计算完成后再执行下一个能力，后续能力在同一次更新就能读到这些变化。
+
+沿用第 2.3 节的组件、伴生状态和布局，用以下代码**替换**该节的 `MoveCapability.cs`。程序集需引用 `GameFrame.Runtime`、`Unity.Burst` 和 `Unity.Collections`。示例根据移动请求更新 X 坐标并累计移动时间。原来的 `BindCapability<MoveCapability>()` 保持不变。
+
+```csharp
+using GameFrame.Runtime;
+using Unity.Burst;
+
+namespace GamePlay.Runtime
+{
+    [BurstCompile]
+    public struct MoveJob : IParallelCapabilityJob<MoveCapabilityStateComp>
+    {
+        public ChunkJobBatch<MoveCapabilityStateComp> Batch { get; set; }
+        public ChunkRead<MoveRequestComp> Request;
+        public ChunkWrite<PositionComp> Position;
+        public float SpeedScale;
+
+        public void Execute(int index) => Batch.Execute(index, this);
+
+        public void Execute(in ParallelCapabilityContext context, ref MoveCapabilityStateComp state)
+        {
+            ref var position = ref context.Write(Position);
+            position.X += context.Read(Request).Speed * SpeedScale * context.DeltaTime;
+            state.MovingSeconds += context.DeltaTime;
+        }
+    }
+
+    public sealed class MoveCapability : ChunkCapabilitySystem<MoveCapabilityStateComp, MoveJob>
+    {
+        public float SpeedScale { get; set; } = 1f;
+
+        public override CapabilitysUpdateMode UpdateMode { get; protected set; }
+            = CapabilitysUpdateMode.Update;
+
+        // 这里显式写出两个默认值，沿用默认值时可以省略。
+        protected override int ParallelThreshold => 64;
+        protected override int ParallelEntityThreshold => 4096;
+
+        protected override ulong GetActivationMask(in CapabilityMask mask)
+            => mask.Get<MoveRequestComp>() & mask.Get<PositionComp>();
+
+        protected override bool ShouldDeactivate(in CapabilityContext context, ref MoveCapabilityStateComp state)
+            => !context.HasComp<MoveRequestComp>() || !context.HasComp<PositionComp>();
+
+        protected override MoveJob CreateJob(ref ChunkAccess access) => new MoveJob
+        {
+            Request = access.Read<MoveRequestComp>(),
+            Position = access.Write<PositionComp>()
+        };
+
+        protected override void PrepareJob(ref MoveJob job) => job.SpeedScale = SpeedScale;
+    }
+}
+```
+
+用第 2.3 节的 `world.Spawn(99f)` 创建实体并添加速度为 4 的请求。保持默认倍率，调用 `world.OnUpdate(0.5f, 0.5f)` 后，X 坐标为 101，累计移动时间为 0.5 秒，移动请求仍然存在。调用 `world.RemoveComp<MoveRequestComp>(entity)` 后，下一次更新时 `ShouldDeactivate` 会停用该能力。
+
+- **注册时声明一次。** 每个系统实例在注册时调用一次 `CreateJob`。此时已设置 `World` 和 `ID`，布局可能还未构建。每种普通组件只声明一次，读写同一列使用 `Write<T>()`。框架缓存组件 ID 和 Job 模板。句柄可跨帧复用，不能跨系统、跨 World 或在 World 重建后沿用。
+- **更新动态参数。** 如果原先在 `CreateJob` 里读取每轮变化的值，请移到 `PrepareJob(ref TJob job)`。主线程收集到候选行后复制模板，并调用此方法更新副本，示例中更新的是 `SpeedScale`。没有动态参数时可省略这个方法。保留模板中的句柄，时间和块数据由框架每轮提供。最终筛选仍会跳过缺少任一声明列的行。
+- **限制写入范围。** `Batch` 使用自动属性，`Execute(int index)` 必须原样转发索引。启用 Unity 集合安全检查时，访问块数组会校验并行迭代范围。单行计算仅访问当前行和 `ref state`，不要跨行读写、调用 `World`、访问 Unity 对象或通过指针、句柄间接修改共享资源。
+- **处理结构变化。** 需要增删组件或销毁实体时，在同一更新阶段安排一个 `TickGroupOrder` 更大的普通 `CapabilitySystem`，由它在主线程读取计算结果并执行这些操作。若前一行的计算必须立即影响后一行的激活判断，请继续使用串行能力。
+- **复用块列表。** 同一 World 的 Chunk 系统串行共用块列表，首次收集到有效块时分配，按需扩容。计算结束后归还。收集期间若嵌套执行其他阶段的 Chunk 系统，World 会按嵌套深度另借块列表，销毁时统一释放。不要跨轮保存 `Batch` 或其中的数组视图。
+
+**选择阈值。** 有效块数和有效实体数必须同时达到两个阈值，框架才会并行调度，否则同步运行同一 Job。轻量移动或稀疏更新可优先测试同步路径。对比时将 `ParallelThreshold` 设为 `int.MaxValue` 可强制同步，将两个阈值都设为 1 可测试并行。应按目标设备上的完整更新时间选择配置。
+
+在 Unity Test Runner 的 EditMode 下运行 `GameFrame.Chunk.Tests` 里的常规测试，验证生命周期、双阈值和后续系统能否读到更新后的组件。单独运行显式基准 `ChunkCapabilityBenchmarks.MeasureFullMatrix`，结果写入 `Library/ChunkBenchmarks.csv`。基准分别强制运行原有串行、Burst 同步、Burst 并行三种模式，便于在同一负载下比较。用 `total_p50_ms` 和 `total_p95_ms` 比较完整固定步耗时。
+
+编辑器 Profiler 中的 `ChunkCapability.Collect` 记录收集、筛选和准备 Job 的耗时。CSV 仅为并行路径填写 `schedule_*` 和 `complete_*`，对应 `ChunkCapability.Schedule` 和 `ChunkCapability.Complete`。前者记录提交开销，后者记录主线程执行 `JobHandle.Complete()` 的时间，包含等待和主线程参与的计算。同步路径的 `Complete` 标记覆盖整个 `job.Run()`。各项分位数独立计算，不能直接相加。
 
 ### 3. 资源管理 (Assets)
 
