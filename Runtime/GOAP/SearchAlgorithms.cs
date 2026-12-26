@@ -1,8 +1,25 @@
 using GameFrame.Runtime;
+using Unity.Burst;
 using Unity.Collections;
 using Unity.Jobs;
 using UnityEngine;
 
+namespace GameFrame.Runtime
+{
+    public enum GOAPSearchStatus
+    {
+        NoPath,
+        Success,
+        InvalidMaxNodeCount,
+        InvalidActionCount,
+        InvalidActionCost,
+        NodeLimitReached,
+        InvalidParentIndex,
+        CyclicParentChain
+    }
+}
+
+[BurstCompile]
 public struct SearchAlgorithms : IJob
 {
     private float minimumActionCost;
@@ -10,6 +27,7 @@ public struct SearchAlgorithms : IJob
     [ReadOnly] public NativeArray<GOAPState> Preconditions;
     [ReadOnly] public NativeArray<GOAPState> Effects;
     [ReadOnly] public NativeArray<float> Cost;
+    [WriteOnly] public NativeReference<GOAPSearchStatus> Status;
     public NativeList<int> ActionPathIndex;
 
     public NativeList<GOAPPlanNode> OpenList;
@@ -23,29 +41,27 @@ public struct SearchAlgorithms : IJob
 
     public void Execute()
     {
+        var status = Search();
+        if (Status.IsCreated)
+            Status.Value = status;
+    }
+
+    private GOAPSearchStatus Search()
+    {
         ActionPathIndex.Clear();
         OpenList.Clear();
         CloseList.Clear();
         StartIndex = -1;
 
         if (MaxNodeCount <= 0)
-        {
-            Debug.LogError("GOAP MaxNodeCount must be greater than zero.");
-            return;
-        }
+            return GOAPSearchStatus.InvalidMaxNodeCount;
 
         if (ActionCount < 0 || ActionCount > Preconditions.Length || ActionCount > Effects.Length ||
             ActionCount > Cost.Length)
-        {
-            Debug.LogError("GOAP ActionCount is outside the supplied action data range.");
-            return;
-        }
+            return GOAPSearchStatus.InvalidActionCount;
 
         if (!InitializeMinimumActionCost())
-        {
-            Debug.LogError("GOAP action cost must be finite and non-negative.");
-            return;
-        }
+            return GOAPSearchStatus.InvalidActionCost;
 
         var rootNode = new GOAPPlanNode(GoalState, -1, -1, 0f, Heuristic(GoalState, WorldState));
         OpenList.Add(rootNode);
@@ -58,14 +74,12 @@ public struct SearchAlgorithms : IJob
             if (WorldState.HasAll(currentNode.State))
             {
                 StartIndex = currentNodeIndex;
-                BuildActionPath();
-                return;
+                return BuildActionPath();
             }
 
             for (int actionIndex = 0; actionIndex < ActionCount; actionIndex++)
             {
-                if (!TryRegressState(Effects[actionIndex], Preconditions[actionIndex], currentNode.State,
-                        out var regressedState))
+                if (!currentNode.State.TryRegress(Effects[actionIndex], Preconditions[actionIndex], out var regressedState))
                 {
                     continue;
                 }
@@ -96,13 +110,14 @@ public struct SearchAlgorithms : IJob
                 {
                     ActionPathIndex.Clear();
                     StartIndex = -1;
-                    Debug.LogError($"GOAP search reached the node limit ({MaxNodeCount}); the truncated plan was discarded.");
-                    return;
+                    return GOAPSearchStatus.NodeLimitReached;
                 }
 
                 OpenList.Add(new GOAPPlanNode(regressedState, currentNodeIndex, actionIndex, newCost, heuristic));
             }
         }
+
+        return GOAPSearchStatus.NoPath;
     }
 
     private bool InitializeMinimumActionCost()
@@ -154,77 +169,19 @@ public struct SearchAlgorithms : IJob
     {
         for (int i = 0; i < OpenList.Length; i++)
         {
-            if (StatesEqual(OpenList[i].State, state))
+            if (OpenList[i].State.HasSameRequirements(state))
                 return i;
         }
 
         return -1;
     }
 
-    private static bool StatesEqual(GOAPState left, GOAPState right)
-    {
-        for (int i = 0; i < GOAPState.BitsSizeMax; i++)
-        {
-            bool leftCares = left.GetCare(i);
-            if (leftCares != right.GetCare(i))
-                return false;
-            if (leftCares && left.Get(i) != right.Get(i))
-                return false;
-        }
-
-        return true;
-    }
-
-    private static bool TryRegressState(GOAPState effects, GOAPState preconditions, GOAPState requiredState,
-        out GOAPState result)
-    {
-        result = GOAPState.Empty;
-        bool actionHelps = false;
-
-        for (int i = 0; i < GOAPState.BitsSizeMax; i++)
-        {
-            bool stateCares = requiredState.GetCare(i);
-            bool effectCares = effects.GetCare(i);
-            bool preconditionCares = preconditions.GetCare(i);
-
-            if (stateCares && effectCares)
-            {
-                if (effects.Get(i) != requiredState.Get(i))
-                    return false;
-
-                actionHelps = true;
-            }
-
-            if (stateCares && !effectCares)
-            {
-                if (preconditionCares && preconditions.Get(i) != requiredState.Get(i))
-                    return false;
-
-                result.Set(i, requiredState.Get(i));
-            }
-            else if (preconditionCares)
-            {
-                result.Set(i, preconditions.Get(i));
-            }
-        }
-
-        return actionHelps;
-    }
-
     public float Heuristic(GOAPState requiredState, GOAPState worldState)
     {
-        for (int i = 0; i < GOAPState.BitsSizeMax; i++)
-        {
-            if (requiredState.GetCare(i) && requiredState.Get(i) != worldState.Get(i))
-            {
-                return minimumActionCost;
-            }
-        }
-
-        return 0f;
+        return worldState.Satisfies(requiredState) ? 0f : minimumActionCost;
     }
 
-    private void BuildActionPath()
+    private GOAPSearchStatus BuildActionPath()
     {
         int nodeIndex = StartIndex;
 
@@ -233,19 +190,43 @@ public struct SearchAlgorithms : IJob
             if ((uint) nodeIndex >= (uint) OpenList.Length)
             {
                 ActionPathIndex.Clear();
-                Debug.LogError("GOAP plan contains an invalid parent index.");
-                return;
+                return GOAPSearchStatus.InvalidParentIndex;
             }
 
             var node = OpenList[nodeIndex];
             if (node.ActionIndex == -1)
-                return;
+                return GOAPSearchStatus.Success;
 
             ActionPathIndex.Add(node.ActionIndex);
             nodeIndex = node.ParentIndex;
         }
 
         ActionPathIndex.Clear();
-        Debug.LogError("GOAP plan contains a cyclic parent chain.");
+        return GOAPSearchStatus.CyclicParentChain;
+    }
+
+    internal static void Report(GOAPSearchStatus status, int maxNodeCount)
+    {
+        switch (status)
+        {
+            case GOAPSearchStatus.InvalidMaxNodeCount:
+                Debug.LogError("GOAP MaxNodeCount must be greater than zero.");
+                break;
+            case GOAPSearchStatus.InvalidActionCount:
+                Debug.LogError("GOAP ActionCount is outside the supplied action data range.");
+                break;
+            case GOAPSearchStatus.InvalidActionCost:
+                Debug.LogError("GOAP action cost must be finite and non-negative.");
+                break;
+            case GOAPSearchStatus.NodeLimitReached:
+                Debug.LogError($"GOAP search reached the node limit ({maxNodeCount}); the truncated plan was discarded.");
+                break;
+            case GOAPSearchStatus.InvalidParentIndex:
+                Debug.LogError("GOAP plan contains an invalid parent index.");
+                break;
+            case GOAPSearchStatus.CyclicParentChain:
+                Debug.LogError("GOAP plan contains a cyclic parent chain.");
+                break;
+        }
     }
 }

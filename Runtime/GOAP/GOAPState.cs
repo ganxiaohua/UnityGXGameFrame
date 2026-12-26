@@ -65,6 +65,32 @@ namespace GameFrame.Runtime
             return Satisfies(preconditions);
         }
 
+        internal bool SameState(GOAPState other) => bits == other.bits && care == other.care;
+
+        // 搜索节点按需求去重，必须区分未指定和明确要求 false。
+        internal bool HasSameRequirements(GOAPState other)
+        {
+            return care == other.care && ((bits ^ other.bits) & care) == 0;
+        }
+
+        internal bool TryRegress(GOAPState effects, GOAPState preconditions, out GOAPState result)
+        {
+            // 动作必须实现至少一项需求，且不能破坏其他需求。
+            ulong covered = care & effects.care;
+            ulong remaining = care & ~effects.care;
+            if (covered == 0 || ((bits ^ effects.bits) & covered) != 0 ||
+                ((bits ^ preconditions.bits) & remaining & preconditions.care) != 0)
+            {
+                result = default;
+                return false;
+            }
+
+            // 已覆盖的位只受动作执行前的条件约束。
+            result = new GOAPState((bits & remaining) | (preconditions.bits & preconditions.care),
+                remaining | preconditions.care);
+            return true;
+        }
+
         public bool Equals(GOAPState other)
         {
             return bits == other.bits;

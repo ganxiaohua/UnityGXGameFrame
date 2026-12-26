@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using Unity.Collections;
 using Unity.Jobs;
@@ -8,101 +8,108 @@ namespace GameFrame.Runtime
     public class GOAPPlan : IDisposable, IVersions
     {
         public static int MaxSearchNodes = 64;
-
         public int Versions { get; private set; }
         private Action onfinishAction;
 
-        public void Plan(GOAPState worldState, IGOAPGoal goal, List<GOAPActionBase> availableActions, List<GOAPActionBase> result)
+        // Standalone callers keep their synchronous contract. ECC owns its own persistent workspaces.
+        public void Plan(GOAPState worldState, IGOAPGoal goal, List<GOAPActionBase> availableActions,
+            List<GOAPActionBase> result)
         {
-            var vers = ++Versions;
+            int version = ++Versions;
             result.Clear();
-
-            if (worldState.Satisfies(goal.DesiredState))
+            var desired = goal.DesiredState;
+            if (!worldState.Satisfies(desired))
             {
-                if (vers == Versions)
-                    onfinishAction?.Invoke();
-                return;
-            }
-
-            int maxNodeCount = MaxSearchNodes;
-            if (maxNodeCount <= 0)
-                throw new InvalidOperationException($"{nameof(MaxSearchNodes)} must be greater than zero.");
-
-            NativeArray<GOAPState> preconditions = new NativeArray<GOAPState>(availableActions.Count, Allocator.TempJob);
-            NativeArray<GOAPState> effects = new NativeArray<GOAPState>(availableActions.Count, Allocator.TempJob);
-            NativeArray<float> cost = new NativeArray<float>(availableActions.Count, Allocator.TempJob);
-            NativeList<GOAPPlanNode> openList = new NativeList<GOAPPlanNode>(maxNodeCount, Allocator.TempJob);
-            NativeHashSet<int> closeList = new NativeHashSet<int>(maxNodeCount, Allocator.TempJob);
-            NativeList<int> actionPathIndexList = new NativeList<int>(availableActions.Count * 2, Allocator.TempJob);
-            List<int> availableActionsIndex = ListPool<int>.Get();
-            bool succ = FilterAction(availableActions, preconditions, effects, cost, availableActionsIndex);
-            if (succ)
-            {
-                SearchAlgorithms job = new SearchAlgorithms
+                int maxNodes = CheckedNodeLimit();
+                if (availableActions.Count != 0)
                 {
-                    Preconditions = preconditions,
-                    Effects = effects,
-                    Cost = cost,
-                    OpenList = openList,
-                    CloseList = closeList,
-                    ActionPathIndex = actionPathIndexList,
-                    WorldState = worldState,
-                    GoalState = goal.DesiredState,
-                    ActionCount = availableActionsIndex.Count,
-                    MaxNodeCount = maxNodeCount,
-                };
-                JobHandle handle = job.Schedule();
-                handle.Complete();
-                if (vers == Versions)
-                {
-                    foreach (var index in job.ActionPathIndex)
+                    var workspace = new GOAPSearchWorkspace();
+                    try
                     {
-                        result.Add(availableActions[availableActionsIndex[index]]);
+                        workspace.Prepare(worldState, desired, availableActions, maxNodes, Allocator.TempJob);
+                        workspace.Job.Run();
+                        if (version == Versions) workspace.CopyPath(availableActions, result);
+                    }
+                    finally
+                    {
+                        workspace.Dispose();
                     }
                 }
             }
-
-            preconditions.Dispose();
-            effects.Dispose();
-            cost.Dispose();
-            openList.Dispose();
-            closeList.Dispose();
-            actionPathIndexList.Dispose();
-            ListPool<int>.Release(availableActionsIndex);
-            if (vers != Versions)
-                return;
-            onfinishAction?.Invoke();
+            if (version == Versions) NotifyFinished();
         }
 
-        private bool FilterAction(List<GOAPActionBase> availableActions, NativeArray<GOAPState> preconditions, NativeArray<GOAPState> effects,
-            NativeArray<float> cost, List<int> availableActionsIndex)
-        {
-            bool hasAction = false;
-            int newIndex = 0;
-            for (var index = 0; index < availableActions.Count; index++)
-            {
-                var availableAction = availableActions[index];
-                preconditions[newIndex] = availableAction.Preconditions;
-                effects[newIndex] = availableAction.Effects;
-                cost[newIndex] = availableAction.Cost;
-                newIndex++;
-                hasAction = true;
-                availableActionsIndex.Add(index);
-            }
+        internal static int CheckedNodeLimit() => MaxSearchNodes > 0 ? MaxSearchNodes :
+            throw new InvalidOperationException($"{nameof(MaxSearchNodes)} must be greater than zero.");
 
-            return hasAction;
-        }
-
-        public void SetFinishedAction(Action finishAction)
-        {
-            this.onfinishAction = finishAction;
-        }
-
+        public void SetFinishedAction(Action finishAction) => onfinishAction = finishAction;
+        internal void NotifyFinished() => onfinishAction?.Invoke();
 
         public void Dispose()
         {
             onfinishAction = null;
             Versions++;
+        }
+    }
+
+    // One exclusive set of native buffers per in-flight search. Only the job struct goes to workers.
+    internal struct GOAPSearchWorkspace : IDisposable
+    {
+        internal SearchAlgorithms Job;
+
+        internal void Prepare(GOAPState world, GOAPState goal, List<GOAPActionBase> actions,
+            int maxNodes, Allocator allocator)
+        {
+            int count = actions.Count;
+            if (!Job.Status.IsCreated || Job.Cost.Length < count || Job.OpenList.Capacity < maxNodes)
+            {
+                int capacity = Math.Max(count, Job.Cost.Length);
+                int nodes = Job.OpenList.IsCreated ? Math.Max(maxNodes, Job.OpenList.Capacity) : maxNodes;
+                Dispose();
+                Job.Preconditions = new NativeArray<GOAPState>(capacity, allocator, NativeArrayOptions.UninitializedMemory);
+                Job.Effects = new NativeArray<GOAPState>(capacity, allocator, NativeArrayOptions.UninitializedMemory);
+                Job.Cost = new NativeArray<float>(capacity, allocator, NativeArrayOptions.UninitializedMemory);
+                Job.OpenList = new NativeList<GOAPPlanNode>(nodes, allocator);
+                Job.CloseList = new NativeHashSet<int>(nodes, allocator);
+                Job.ActionPathIndex = new NativeList<int>(nodes, allocator);
+                Job.Status = new NativeReference<GOAPSearchStatus>(allocator);
+            }
+
+            Job.WorldState = world;
+            Job.GoalState = goal;
+            Job.MaxNodeCount = maxNodes;
+            Job.ActionCount = count;
+            for (int i = 0; i < count; i++)
+            {
+                var action = actions[i];
+                Job.Preconditions[i] = action.Preconditions;
+                Job.Effects[i] = action.Effects;
+                Job.Cost[i] = action.Cost;
+            }
+        }
+
+        internal void CopyPath(List<GOAPActionBase> actions, List<GOAPActionBase> result)
+        {
+            var status = Job.Status.Value;
+            if (status != GOAPSearchStatus.Success)
+            {
+                SearchAlgorithms.Report(status, Job.MaxNodeCount);
+                return;
+            }
+            foreach (int index in Job.ActionPathIndex)
+                result.Add(actions[index]);
+        }
+
+        public void Dispose()
+        {
+            if (Job.Preconditions.IsCreated) Job.Preconditions.Dispose();
+            if (Job.Effects.IsCreated) Job.Effects.Dispose();
+            if (Job.Cost.IsCreated) Job.Cost.Dispose();
+            if (Job.OpenList.IsCreated) Job.OpenList.Dispose();
+            if (Job.CloseList.IsCreated) Job.CloseList.Dispose();
+            if (Job.ActionPathIndex.IsCreated) Job.ActionPathIndex.Dispose();
+            if (Job.Status.IsCreated) Job.Status.Dispose();
+            Job = default;
         }
     }
 }

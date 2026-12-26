@@ -3,6 +3,7 @@ using System.Collections.Generic;
 
 namespace GameFrame.Runtime
 {
+
     public abstract partial class ECCWorld
     {
         private readonly List<CapabilitySystem> capabilitySystems = new();
@@ -54,8 +55,25 @@ namespace GameFrame.Runtime
             using var callbacks = new ChunkCallbackScope(this);
             foreach (var system in stages[(int)mode])
             {
-                if (!system.HasEntities) continue;
-                using (new Profiler(system)) system.Run(delta, real);
+                bool hasEntities = system.HasEntities;
+                var batch = system as ICapabilityBatch;
+                if (!hasEntities && batch?.HasPending != true) continue;
+                using var sample = new Profiler(system);
+                if (batch == null)
+                {
+                    system.Run(delta, real);
+                    continue;
+                }
+
+                batch.BeginStep();
+                try
+                {
+                    if (hasEntities) system.Run(delta, real);
+                }
+                finally
+                {
+                    batch.EndStep();
+                }
             }
         }
 

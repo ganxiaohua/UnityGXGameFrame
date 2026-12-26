@@ -289,6 +289,35 @@ world.DestroyEntity(entity);
 
 在框架管理的场景里，可以通过 `AddComponent<MoveWorld, int>(AllComponents.TotalComponents)` 创建世界，由框架驱动更新和释放。
 
+#### 2.4 GOAP 批量规划
+
+在 `GameFrame.Runtime` 和 `GameFrame.Runtime.Components` 命名空间下使用 GOAP。项目需要 Unity Collections 和 Burst。已有项目更新后重新生成组件绑定，让 `GOAPComp` 进入注册表和释放表。手动注册时，先注册 `CapabilityComponent`、`GOAPComp` 和 `GOAPCapability`。
+
+在已有 ECCWorld 的布局中声明规划能力。下面的 `Npc` 是布局标记，`ReachGoal` 和 `MoveAction` 分别是业务实现的 `IGOAPGoal` 和 `GOAPActionBase`。
+
+```csharp
+// 声明阶段，在 BuildLayouts() 之前执行。
+DefineLayout<Npc>(128, 32)
+    .Include<CapabilityComponent>()
+    .Include<GOAPComp>()
+    .BindCapability<GOAPCapability>();
+
+// 创建阶段，在 BuildLayouts() 之后执行。
+var entity = CreateEntity<Npc>();
+var agent = GOAPComp.Create();
+this.AddGOAPCompExternal(entity, agent);
+agent.AddGoal<ReachGoal>();
+agent.AddAction<MoveAction>();
+FinishEntityCreation(entity);
+```
+
+每个实体独占一个 Agent。组件负责释放 Agent，调用方无需再调用 `agent.Update` 或手动回池。没有接入 ECC 的调用方仍可同步使用 `GOAPAgent.Update` 或 `GOAPPlan.Plan`。
+
+- **固定步 N** 在主线程选择目标，复制需要重规划的 Agent 的状态、动作条件、效果和代价，遍历结束后一起提交独立的 Burst Job。
+- **固定步 N+1** 先等上一批搜索完成，再按实体遍历顺序校验和应用路径。两个固定步可以处于同一渲染帧。首次等待期间不启动动作，重新规划时仍合法的当前动作可以继续，旧路径不会启动下一项。
+- `SetFinishedAction` 表示本次规划结束。已满足目标和无解都会返回空路径并通知一次。实体销毁或输入改变导致旧结果失效时，不通知旧请求。目标、动作回调和组件读写始终留在主线程。
+- Profiler 中可查看 `GOAP.Schedule` 和 `GOAP.CompletePrevious`。每个世界会保留搜索工作区供后续固定步复用，释放世界时会完成在途任务并回收内存。
+
 ### 3. 资源管理 (Assets)
 
 基于 **YooAsset** 的资源管理模块：

@@ -10,6 +10,8 @@ namespace GameFrame.Runtime
         public GOAPAgent Agent { get; set; }
         public bool IsRunning { get; protected set; }
 
+        internal void SetRunning(bool running) => IsRunning = running;
+
         public virtual bool CheckProceduralPrecondition()
         {
             return Agent.WorldState.Satisfies(Preconditions);
